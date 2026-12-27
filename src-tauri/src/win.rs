@@ -347,6 +347,99 @@ pub fn start_menu() {
     unsafe { SendInput(&[key(false), key(true)], size_of::<INPUT>() as i32); }
 }
 
+// ---------- on top of the desktop, under everything else ----------
+
+/// The window that holds the desktop icons.
+fn icon_host() -> Option<HWND> {
+    let has = |h: HWND| child(Some(h), None, w!("SHELLDLL_DefView")).is_some();
+    if let Some(p) = child(None, None, w!("Progman")).filter(|p| has(*p)) { return Some(p); }
+    let mut last = None;
+    while let Some(h) = child(None, last, w!("WorkerW")) { if has(h) { return Some(h); } last = Some(h); }
+    None
+}
+/// Keep a window directly above the desktop. "Show desktop" lifts the desktop over other windows, so this is checked often.
+pub fn above_desktop(hwnd: HWND) -> bool {
+    unsafe {
+        let keep = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        let Some(host) = icon_host() else { return SetWindowPos(hwnd, Some(HWND_BOTTOM), 0, 0, 0, 0, keep).is_ok() };
+        let mut above = GetWindow(host, GW_HWNDPREV).ok().filter(|h| !h.is_invalid());
+        while let Some(h) = above.filter(|h| *h != hwnd && !IsWindowVisible(*h).as_bool()) { above = GetWindow(h, GW_HWNDPREV).ok().filter(|h| !h.is_invalid()); }
+        if above == Some(hwnd) { return true; }
+        if let Some(h) = above.filter(|h| GetWindowLongPtrW(*h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 == 0) { return SetWindowPos(hwnd, Some(h), 0, 0, 0, 0, keep).is_ok(); }
+        // The desktop is in front of every ordinary window. Windows ignores "first among the ordinary ones"
+        // unless the window was always-on-top just before.
+        SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, keep).is_ok() && SetWindowPos(hwnd, Some(HWND_NOTOPMOST), 0, 0, 0, 0, keep).is_ok()
+    }
+}
+
+// ---------- what is installed ----------
+
+pub fn documents() -> Option<String> {
+    unsafe {
+        let p = SHGetKnownFolderPath(&FOLDERID_Documents, KNOWN_FOLDER_FLAG(0), None).ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as _));
+        s.filter(|s| Path::new(s).is_dir())
+    }
+}
+/// A text value of the current user's registry.
+pub fn registry_text(key: &str, value: &str) -> Option<String> {
+    let (k, v) = (wide(key), wide(value));
+    let mut b = [0u16; 1024];
+    let mut n = size_of_val(&b) as u32;
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, PCWSTR(k.as_ptr()), PCWSTR(v.as_ptr()), RRF_RT_REG_SZ, None, Some(b.as_mut_ptr() as _), Some(&mut n)) }.ok().ok()?;
+    Some(from_wide(&b)).filter(|s| !s.is_empty())
+}
+unsafe fn item_text(i: &IShellItem, kind: SIGDN) -> Option<String> {
+    let p = i.GetDisplayName(kind).ok()?;
+    let s = p.to_string().ok();
+    CoTaskMemFree(Some(p.0 as _));
+    s
+}
+/// The Start menu's own list, which has desktop programs and Store apps alike.
+pub fn installed_apps() -> Vec<crate::shelves::Item> {
+    let list = || unsafe {
+        let f: IShellItem = SHCreateItemFromParsingName(w!("shell:AppsFolder"), None).ok()?;
+        let e: IEnumShellItems = f.BindToHandler(None, &BHID_EnumItems).ok()?;
+        let mut v = vec![];
+        loop {
+            let (mut one, mut n) = ([None], 0);
+            if e.Next(&mut one, Some(&mut n)).is_err() || n == 0 { return Some(v); }
+            let Some(i) = one[0].take() else { return Some(v) };
+            if let (Some(name), Some(id)) = (item_text(&i, SIGDN_NORMALDISPLAY), item_text(&i, SIGDN_PARENTRELATIVEPARSING)) { v.push(crate::shelves::Item { name, target: format!("shell:AppsFolder\\{id}") }); }
+        }
+    };
+    list().unwrap_or_default()
+}
+/// Ask for a file or folder in Windows' own window. Waits until it is closed.
+pub fn pick(owner: isize, folder: bool) -> Option<crate::shelves::Item> {
+    // That window only works properly on a thread set up for windows, so it gets one of its own.
+    std::thread::spawn(move || unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let run = || {
+            let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+            let o = d.GetOptions().ok()? | FOS_FORCEFILESYSTEM;
+            d.SetOptions(if folder { o | FOS_PICKFOLDERS } else { o }).ok()?;
+            d.Show(Some(HWND(owner as _))).ok()?;
+            let i = d.GetResult().ok()?;
+            Some(crate::shelves::Item { name: item_text(&i, SIGDN_NORMALDISPLAY)?, target: item_text(&i, SIGDN_FILESYSPATH)? })
+        };
+        let r = run();
+        CoUninitialize();
+        r
+    }).join().ok().flatten()
+}
+/// Open the folder a file is in, with the file selected.
+pub fn reveal(path: &str) {
+    use std::os::windows::process::CommandExt;
+    if !path.contains('"') && Path::new(path).exists() { let _ = std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{path}\"")).spawn(); }
+}
+/// Nobody has touched the mouse or keyboard for five minutes.
+fn away() -> bool {
+    let mut l = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    unsafe { GetLastInputInfo(&mut l).as_bool() && GetTickCount().wrapping_sub(l.dwTime) > 300_000 }
+}
+
 // ---------- icons and pinned apps ----------
 
 pub fn icon_png(target: &str) -> Option<Vec<u8>> {
@@ -398,7 +491,7 @@ pub fn taskbar_pins() -> Vec<Pin> {
     v.truncate(9);
     v
 }
-fn link_target(p: &Path) -> Option<String> {
+pub fn link_target(p: &Path) -> Option<String> {
     unsafe {
         let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
         let w = wide(p);
@@ -412,7 +505,7 @@ fn link_target(p: &Path) -> Option<String> {
 // ---------- readouts ----------
 
 #[derive(Serialize, Clone, Default, PartialEq, Debug)]
-pub struct Stats { pub cpu: u32, pub ram: u32, pub battery: Option<u8>, pub charging: bool, pub volume: Option<u32>, pub muted: bool }
+pub struct Stats { pub cpu: u32, pub ram: u32, pub battery: Option<u8>, pub charging: bool, pub volume: Option<u32>, pub muted: bool, pub away: bool }
 
 #[derive(Default)]
 pub struct Cpu { idle: u64, total: u64 }
@@ -439,6 +532,7 @@ pub fn stats(cpu: &mut Cpu, last: u32, fresh: bool) -> Stats {
         charging: p.ACLineStatus == 1,
         volume: v.as_ref().and_then(|v| unsafe { v.GetMasterVolumeLevelScalar() }.ok()).map(|x| (x * 100.).round() as u32),
         muted: v.and_then(|v| unsafe { v.GetMute() }.ok()).is_some_and(|b| b.as_bool()),
+        away: away(),
     }
 }
 fn output() -> Result<(String, IAudioEndpointVolume)> {
@@ -643,8 +737,35 @@ mod tests {
             let ours = make(w!("STATIC"), none, WS_POPUP, None);
             assert!(behind_icons(ours, r) && on_desktop(ours));
             assert_eq!(GetParent(ours).unwrap(), picture);
-            for h in [picture, top, progman] { let _ = DestroyWindow(h); }
+            // The shelves lie on top of the desktop but under ordinary windows, also after "Show desktop".
+            let (shelf, app) = (make(w!("STATIC"), none, WS_POPUP | WS_VISIBLE, None), make(w!("STATIC"), none, WS_POPUP | WS_VISIBLE, None));
+            let over = |a: HWND, b: HWND| { let mut h = a; while let Ok(n) = GetWindow(h, GW_HWNDNEXT) { if n == b { return true; } h = n; } false };
+            assert!(above_desktop(shelf) && over(app, shelf) && over(shelf, top));
+            SetWindowPos(top, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE).unwrap();
+            assert!(over(top, shelf) && above_desktop(shelf) && over(shelf, top));
+            assert_eq!(GetWindowLongPtrW(shelf, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0, 0);
+            for h in [shelf, app, picture, top, progman] { let _ = DestroyWindow(h); }
         }
+    }
+    #[test]
+    fn reads_recent_files() {
+        com_init();
+        let t = std::env::temp_dir().join(format!("screens-recent-{}", std::process::id()));
+        let d = t.join(r"Microsoft\Windows\Recent");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(t.join("Trip plan.txt"), "x").unwrap();
+        for (link, file) in [("a.lnk", "Trip plan.txt"), ("b.lnk", "Trip plan.txt"), ("c.lnk", "gone.txt")] {
+            unsafe {
+                let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+                l.SetPath(PCWSTR(wide(t.join(file)).as_ptr())).unwrap();
+                l.cast::<IPersistFile>().unwrap().Save(PCWSTR(wide(d.join(link)).as_ptr()), true).unwrap();
+            }
+        }
+        std::env::set_var("APPDATA", &t);
+        let v = crate::shelves::load().recent;
+        assert_eq!(v.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["Trip plan.txt"]);
+        assert_eq!(crate::shelves::recent_stamp().unwrap().1, 3);
+        let _ = std::fs::remove_dir_all(t);
     }
     #[test]
     fn cover() {

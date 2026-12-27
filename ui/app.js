@@ -14,7 +14,7 @@ async function set(patch) {
   else { try { localStorage.setItem('screens', JSON.stringify(cfg)); } catch {} }
   show();
 }
-const use = p => set({ accent: null, round: 1, scene: null, ...p });
+const use = p => set({ accent: null, round: 1, scene: null, spots: {}, shelf: 'tray', place: 'right', ...p });
 const step = d => { const v = all(), i = v.findIndex(p => p.name == cfg.name); use(v[(i + d + v.length) % v.length]); };
 
 // ---------- what buttons in the bar, dock and island do ----------
@@ -94,13 +94,13 @@ async function part() {
   show = () => { draw(root, label, cfg, st); hitRO.disconnect(); root.querySelectorAll('.p').forEach(e => hitRO.observe(e)); root.classList.add('away'); fit(); };
   refresh = () => fillIn(root, cfg, st);
   const on = (e, f) => T.event.listen(e, x => f(x.payload));
-  const take = c => { cfg = { ...DEFAULTS, ...c }; if (c.pins) st.pins = c.pins; show(); paper(); };
+  const take = c => { cfg = fill(c); if (c.pins) st.pins = c.pins; show(); paper(); };
   await on('config', take);
   // Sent when this page wakes: everything it may have missed while it was paused.
   let paperName;
   await on('sync', s => {
     Object.assign(st, { apps: s.apps, stats: s.stats, media: s.media });
-    if (s.config && JSON.stringify({ ...DEFAULTS, ...s.config }) != JSON.stringify(cfg)) take(s.config); else if (label == 'orbit') show(); else refresh();
+    if (s.config && JSON.stringify(fill(s.config)) != JSON.stringify(cfg)) take(s.config); else if (label == 'orbit') show(); else refresh();
     if (s.wall != paperName) { paperName = s.wall; back(); } icons();
   });
   if (label == 'bar') await on('do', w => step(w == 'next' ? 1 : -1)); await on('relayout', () => fit()); addEventListener('resize', () => hits());
@@ -129,9 +129,51 @@ async function wallPage() {
     // Frosted panels use a small still of the scene, without its clock.
     const s = await LIVE.still(k, false, 240, Math.round(240 * innerHeight / innerWidth)); LIVE.done(); if (s && shown == k) quiet(call('still', { name: k, jpeg: s.split(',')[1] }));
   };
-  await me.listen('run', x => { run = x.payload; go(); }); await T.event.listen('config', x => { cfg = { ...DEFAULTS, ...x.payload }; show(); });
+  await me.listen('run', x => { run = x.payload; go(); }); await T.event.listen('config', x => { cfg = fill(x.payload); show(); });
   addEventListener('resize', () => !run.on && shown && pl.draw());
   await LIVE.ready; await show(); await quiet(call('ready'));
+}
+
+// ---------- shelves: one window lying on the desktop, under every other window ----------
+async function pictures() {
+  let got = false;
+  for (const k in SHELF_NAMES) for (const a of listOf(k, cfg, st).slice(0, 8)) if (!a.g && !(a.target in st.icons)) { st.icons[a.target] = null; const u = await quiet(T.core.invoke(/^(steam|com\.epicgames\.launcher):/.test(a.target) ? 'cover' : 'icon', { target: a.target })); if (u) { st.icons[a.target] = u; got = true; } }
+  return got;
+}
+function edit(k, f) { const v = f(listOf(k, cfg, st).map(({ name, target, g, art }) => ({ name, target, ...(g && { g }), ...(art && { art }) }))); return set({ lists: { ...cfg.lists, [k]: v } }); }
+async function shelfMenu(el) {
+  const it = el?.closest('.it'), go = (text, action) => ({ text, action }), k = it?.dataset.k, t = it?.dataset.go;
+  const v = it ? [go('Open', () => quiet(call('launch', { target: t }))), ...(/^[a-z]:\\|^\\\\/i.test(t) ? [go('Show in folder', () => quiet(call('reveal', { target: t })))] : []), ...(k != 'recent' ? [go('Take off this shelf', () => edit(k, l => l.filter(a => a.target != t)))] : [])] : [];
+  (await T.menu.Menu.new({ items: [...v, go('Put shelves back in place', () => set({ spots: {} })), go('Edit shelves', () => quiet(call('studio')))] })).popup();
+}
+function wireShelves(el, open) {
+  el.addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; if (b.dataset.tab) { tabNow = b.dataset.tab; el._redraw(); } else if (b.dataset.go) open(b.dataset.go); else if (b.dataset.act) quiet(ACT[b.dataset.act]()); });
+}
+async function shelfPage() {
+  document.body.className = 'solid'; const el = root, on = (e, f) => T.event.listen(e, x => f(x.payload));
+  const back = async () => { const u = await quiet(call('backdrop')); if (u) document.body.style.setProperty('--bk', `url(${u})`); };
+  const solid = f => { sent = f ? '' : sent; const v = [...el.children].map(e => { const r = e.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(Math.round); }), k = JSON.stringify(v); if (k != sent) { sent = k; quiet(call('hits', { rects: v })); } };
+  show = el._redraw = () => { drawShelves(el, cfg, st); el.classList.toggle('solid', true); solid(); };
+  const seat = async () => { const pos = await quiet(call('place', { width: 1, height: 1, anchor: 'desk', reserve: 0 })); if (pos) { const z = el.style, set = () => { z.setProperty('--bx', -pos[0] + 'px'); z.setProperty('--by', -pos[1] + 'px'); z.setProperty('--bw', pos[2] + 'px'); z.setProperty('--bh', pos[3] + 'px'); }; const d = show; show = el._redraw = () => { d(); set(); }; } show(); };
+  wireShelves(el, t => quiet(call('launch', { target: t }))); el.addEventListener('contextmenu', e => { e.preventDefault(); shelfMenu(e.target); });
+  dragShelves(el, { size: () => cfg.size, done: (k, v) => { solid(); set({ spots: { ...cfg.spots, [k]: v } }); } });
+  const load = async v => { st.shelves = v; if (await pictures()) show(); else show(); };
+  await on('config', async c => { const was = cfg; cfg = fill(c); if (JSON.stringify([was.lists, was.shelves, was.shelf]) != JSON.stringify([cfg.lists, cfg.shelves, cfg.shelf])) pictures().then(g => g && show()); show(); });
+  let paper; await on('sync', s => { if (s.config) cfg = fill(s.config); show(); if (s.wall != paper) { paper = s.wall; back(); } }); await on('shelves', load); await on('relayout', seat); addEventListener('resize', () => show());
+  await document.fonts.ready; await seat(); await quiet(call('ready')); load(await call('shelves'));
+}
+
+// ---------- pets: a see-through window that only takes the mouse where a pet or toy is ----------
+async function petPage() {
+  document.body.className = 'solid yd'; root.className = 'yard'; const on = (e, f) => T.event.listen(e, x => f(x.payload)), W = new PETS.World(root, { onhits: v => quiet(call('hits', { rects: v })) }); let wall;
+  const fitW = () => W.size(innerWidth, innerHeight), feel = () => { W.music = !!st.media?.playing; W.tired = st.stats.battery != null && st.stats.battery <= 20 && !st.stats.charging; W.idle = !!st.stats.away; };
+  show = () => { fitW(); W.scale = cfg.size * cfg.petSize; W.set(cfg.pets || []); };
+  const does = w => { const o = W.pets[Math.random() * W.pets.length | 0]; if (w == 'ball' || w == 'treat') W.toy(w); else o?.[w]?.(); };
+  W.menu = async o => { const go = (text, action) => ({ text, action }), pet = o instanceof PETS.Pet; (await T.menu.Menu.new({ items: [go('Throw a ball', () => W.toy('ball')), go('Give a treat', () => W.toy('treat')), ...(pet ? [go('Do a trick', () => o.trick()), go(o.s == 'sleep' ? 'Wake up' : 'Take a nap', () => o.nap())] : [go('Put the toy away', () => W.clear(o.kind))]), go('Choose pets', () => quiet(call('studio'))), ...(pet ? [go(`Put ${o.d.name} away`, () => { const v = cfg.pets.filter(i => i != o.id); set({ pets: v, ...(!v.length && { petOn: false }) }); })] : [])] })).popup(); };
+  await on('config', c => { cfg = fill(c); show(); }); await on('stats', s => { st.stats = s; feel(); }); await on('media', m => { st.media = m; feel(); }); await on('ground', v => { W.ground = v; }); await on('gaze', v => { if (!W.things.some(p => p.held || p.s == 'held')) W.gaze = v; }); await on('play', does);
+  await on('sync', s => { st.stats = s.stats; st.media = s.media; feel(); if (s.config) { cfg = fill(s.config); show(); } }); await on('relayout', async () => { await quiet(call('place', { width: 1, height: 1, anchor: 'air', reserve: 0 })); fitW(); }); addEventListener('resize', fitW);
+  await document.fonts.ready; for (const f of ['700 19px JetBrains', '20px Archivo', '600 22px Pixelify', '800 17px Nunito']) await document.fonts.load(f).catch(() => {});
+  await quiet(call('place', { width: 1, height: 1, anchor: 'air', reserve: 0 })); show(); await quiet(call('ready')); W.play(true);
 }
 
 // ---------- the studio, and the browser preview ----------
@@ -145,9 +187,15 @@ function size(s) { const w = s.clientWidth, v = +s.dataset.w, d = s.querySelecto
 function desk(s, c, state, w, ringOn) {
   s.dataset.w = w; if (s != big) pic(s, c);
   const d = document.createElement('div'); d.className = 'desk';
+  const roomy = w > 700, sh = c.shelfOn && roomy && document.createElement('div'); if (sh) d.append(sh);
   for (const p of ['bar', 'dock', ...(ringOn ? ['orbit'] : [])]) { const e = document.createElement('div'); draw(e, p, c, state); d.append(e); }
   s.replaceChildren(...(s == big && cfg.live && hero ? [hero.canvas, d] : [d])); ro.observe(s); size(s);
+  if (sh) { sh._redraw = () => drawShelves(sh, c, state); sh._redraw(); if (s == big) { wireShelves(sh, () => say('In the app, this opens it.')); dragShelves(sh, { zoom: () => zoomOf(s), size: () => cfg.size, done: (k, v) => set({ spots: { ...cfg.spots, [k]: v } }) }); } }
+  if (s == big) { d.append(yard.host); yard.size(d.clientWidth, d.clientHeight); yard.scale = c.size * c.petSize; yard.set(c.petOn ? c.pets : []); const f = d.querySelector('.dk,.tb'), z = zoomOf(s), b = d.getBoundingClientRect(), r = f?.getBoundingClientRect(); yard.ground = r ? [[(r.x - b.x) / z, (r.y - b.y) / z, r.width / z]] : []; }
+  else if (c.petOn && c.pets?.length) { const k = document.createElement('canvas'), z = 200 * c.size; k.width = k.height = 200; k.style.cssText = `position:absolute;width:${z}px;height:${z}px;left:9%;bottom:${-24 * c.size + (c.layout == 'taskbar' ? 44 : 0)}px`; d.append(k); const q = PETS.pose(k, c.pets[0]); document.fonts.ready.then(() => q.step(.02)); }
 }
+const zoomOf = s => s.clientWidth / +s.dataset.w;
+let yard;
 const toggleRing = () => { ring = !ring; show(); };
 function fakeOpen(a) { const f = a.wins[0]; st.apps.forEach(w => w.focused = false); if (f && win == a.name) { st.apps = st.apps.filter(w => w != f); win = null; } else { if (!f) st.apps.push({ hwnd: Date.now(), title: a.name, key: a.key, name: a.name }); st.apps.find(w => w.key == a.key).focused = true; win = a.name; } if (cfg.layout == 'orbit') ring = false; show(true); }
 const TOG = [['wallpaper', 'Use the matching still wallpaper', 'Turns the living wallpaper off. Yours is backed up and returns when you quit. A slideshow returns as a still picture.'], ['autostart', 'Start with Windows', 'Loads quietly after you sign in.']];
@@ -160,6 +208,13 @@ function studio() {
   <div class="band"><h2>Living wallpapers</h2><p>${T ? 'They play behind your desktop icons and stop while a window is maximized or a game is running. ' : ''}Every style has its own scene, or pick any scene for any style. The clock is part of each one.</p>
   <div class="sws"><button class="ui" role="switch" id="sw-lv"><b>Living wallpaper</b><span></span></button><button class="ui" role="switch" id="sw-ck"><b>Clock in the scene</b><span></span></button></div>
   <div class="two"><label>Clock size <span id="czv"></span><input type="range" id="cz" min="0.6" max="1.3" step="0.05"></label><button class="ui" id="auto">Match the scene to the style</button></div><div class="gal scn" id="scn"></div></div>
+  <div class="band" id="shelves"><h2>Shelves</h2><p>Drag a shelf anywhere on the desktop${T ? '. It stays there, under your open windows. Right-click an item for more.' : ' in the preview above.'} Each preset has its own shelf design.</p>
+  <div class="sws"><button class="ui" role="switch" id="sw-sh"><b>Shelves</b><span></span></button>${Object.entries(SHELF_NAMES).map(([k, n]) => `<button class="ui" role="switch" id="sw-s-${k}"><b>${n}</b><span></span></button>`).join('')}</div>
+  <div class="seg mb" id="shs">${Object.entries(SHELVES).map(([k, [a, b]]) => `<button class="ui" data-shelf="${k}">${a}<small>${b}</small></button>`).join('')}</div>
+  <div class="acts mb" id="plc">${Object.entries(PLACES).map(([k, a]) => `<button class="ui" data-place="${k}">${a}</button>`).join('')}</div><div class="edit" id="edit"></div></div>
+  <div class="band mix" id="petband"><h2>Pets</h2><p>Click a pet to stroke it. Pick it up and throw it, play ball or give it a treat${T ? ', all from its right-click menu' : ''}. Pets dance to your music, nap when you are away and get tired when the battery is low. You can have up to four at once.</p>
+  <div class="sws"><button class="ui" role="switch" id="sw-pt"><b>Pets on the desktop</b><span></span></button></div>
+  <div class="two"><label>Pet size <span id="pzv"></span><input type="range" id="pz" min="0.6" max="1.8" step="0.1"></label><button class="ui" data-play="ball">Throw a ball</button><button class="ui" data-play="treat">Give a treat</button><button class="ui" data-play="trick">Do a trick</button></div><div class="gal petz" id="petz"></div></div>
   <div class="band" id="styles"><h2>Presets</h2><div class="gal" id="gal"></div></div>
   <div class="band mix"><h2>Mix your own</h2><section><h3>Layout</h3><div class="seg" id="lay"></div></section><section><h3>Skin</h3><div class="sks" id="sks"></div></section>
   <section class="tune"><label>Accent colour<br><input type="color" id="ac"> <button class="ui" id="ac0">Use the skin’s</button></label><label>Size <span id="szv"></span><input type="range" id="sz" min="0.8" max="1.5" step="0.05"></label><label>Roundness <span id="rdv"></span><input type="range" id="rd" min="0" max="2" step="0.1"></label></section>
@@ -169,46 +224,60 @@ function studio() {
   const demo = demoState(); demo.media.playing = false;
   let savedKey;
   const cards = () => {
-    const k = JSON.stringify([cfg.saved, cfg.live, cfg.clock]); if (k == savedKey) return; savedKey = k;
+    const k = JSON.stringify([cfg.saved, cfg.live, cfg.clock, cfg.shelfOn, cfg.petOn, cfg.shelves]); if (k == savedKey) return; savedKey = k;
     $('gal').innerHTML = all().map((p, i) => `<div class="cell"><button class="card" data-i="${i}"><span class="stage" style="display:block" aria-hidden="true" inert></span><b>${esc(p.name)}</b><small>${LAYOUTS[p.layout][0]}, ${SKINS[p.skin][0]}</small></button>${i >= PRESETS.length ? `<button class="ui del" data-del="${i - PRESETS.length}" aria-label="Delete ${esc(p.name)}">Delete</button>` : ''}</div>`).join('');
-    document.querySelectorAll('#gal .stage').forEach((s, i) => { const p = all()[i]; desk(s, { ...DEFAULTS, ...p }, demo, 760, p.layout == 'orbit' && !cfg.live); });
+    document.querySelectorAll('#gal .stage').forEach((s, i) => { const p = all()[i]; desk(s, { ...fill(p), shelfOn: cfg.shelfOn, petOn: cfg.petOn, shelves: p.shelves || cfg.shelves }, demo, cfg.shelfOn ? 1120 : 760, p.layout == 'orbit' && !cfg.live); });
   };
   $('lay').innerHTML = Object.entries(LAYOUTS).map(([k, [a, b]]) => `<button class="ui" data-l="${k}">${a}<small>${b}</small></button>`).join('');
   $('sks').innerHTML = Object.entries(SKINS).map(([k, [a]]) => `<button class="sw" data-s="${k}"><i style="background-image:url(${wall(k, 640, 400)})"></i>${a}</button>`).join('');
   $('scn').innerHTML = Object.entries(SCENES).map(([k, s]) => `<button class="card" data-scene="${k}"><span class="stage"></span><b>${s.name}</b><small>${s.note}</small></button>`).join('');
   document.querySelectorAll('#scn .card').forEach(c => LIVE.still(c.dataset.scene).then(u => { if (u) c.firstChild.style.backgroundImage = `url(${u})`; }));
+  $('petz').innerHTML = Object.entries(PETS.list).map(([k, d]) => `<button class="card" data-pet="${k}"><span class="stage" aria-hidden="true"><canvas width="300" height="300"></canvas></span><b>${d.name}</b><small>${d.note}</small></button>`).join('');
+  { const v = [...document.querySelectorAll('#petz canvas')].map(c => [PETS.pose(c, c.closest('[data-pet]').dataset.pet), c]), seen = new Set(), io = new IntersectionObserver(es => { es.forEach(e => seen[e.isIntersecting ? 'add' : 'delete'](e.target)); if (seen.size && !run) { last = performance.now(); run = requestAnimationFrame(tick); } }); let run = 0, last; const tick = t => { if (!seen.size) { run = 0; return; } run = requestAnimationFrame(tick); if (t - last < 40) return; const d = Math.min(.06, (t - last) / 1000); last = t; for (const [p, c] of v) if (seen.has(c)) p.step(d); }; document.fonts.ready.then(() => v.forEach(([p, c]) => { p.step(.02); if (!still.matches) io.observe(c); })); }
+  if (big) { yard = new PETS.World(Object.assign(document.createElement('div'), { className: 'yard' }), { zoom: () => zoomOf(big) }); yard.dpr = devicePixelRatio; big.addEventListener('pointermove', e => { const r = big.getBoundingClientRect(), z = zoomOf(big); yard.gaze = [(e.clientX - r.x) / z, (e.clientY - r.y) / z]; }); big.addEventListener('pointerleave', () => yard.gaze = null); yard.menu = o => o.trick?.(); }
+  // What is on the Games and Work shelves.
+  let apps = T ? null : DEMO_APPS.map(([name, g]) => ({ name, target: name, g }));
+  const lists = () => { $('edit').innerHTML = ['games', 'work'].map(k => `<section><h3>On the ${SHELF_NAMES[k]} shelf</h3><ul>${listOf(k, cfg, st).map((a, i) => `<li><span>${esc(a.name)}</span><button data-off="${k}" data-n="${i}" aria-label="Take ${esc(a.name)} off">×</button></li>`).join('') || '<li style="padding:9px 12px">Nothing yet</li>'}</ul><div class="acts"><input type="text" list="apps" data-add="${k}" placeholder="Type an app’s name" aria-label="Add an app to ${SHELF_NAMES[k]}"><button class="ui" data-addb="${k}">Add</button>${T ? `<button class="ui" data-file="${k}">Add a file</button><button class="ui" data-folder="${k}">Add a folder</button>` : ''}${cfg.lists?.[k] ? `<button class="ui" data-auto="${k}">Start over</button>` : ''}</div></section>`).join('') + `<datalist id="apps">${(apps || []).map(a => `<option value="${esc(a.name)}">`).join('')}</datalist>`; };
+  const put = (k, a) => edit(k, l => l.some(x => x.target == a.target) ? l : [a, ...l]);
+  const addApp = k => { const i = document.querySelector(`[data-add=${k}]`), n = i.value.trim().toLowerCase(), a = n && ((apps || []).find(x => x.name.toLowerCase() == n) || (apps || []).find(x => x.name.toLowerCase().includes(n))); if (!a) return say(n ? 'No app with that name was found.' : 'Type an app’s name first.'); put(k, a); };
+  if (T) { call('apps').then(v => { apps = v; lists(); }).catch(() => {}); call('shelves').then(v => { st.shelves = v; lists(); }).catch(() => {}); }
   // Point at a scene to see it move.
   const peek = c => { if (!c) { if (hov) { hov.play(false); hov.canvas.remove(); } return; } if (still.matches) return; hov ||= new LIVE.Player(document.createElement('canvas'), { cap: 640 }); if (!hov.ok || c.firstChild == hov.canvas.parentNode) return; c.firstChild.append(hov.canvas); hov.show(c.dataset.scene); hov.draw(); hov.play(true); };
   $('scn').addEventListener('pointerover', e => peek(e.target.closest('.card'))); $('scn').addEventListener('pointerleave', () => peek()); $('scn').addEventListener('focusin', e => peek(e.target.closest('.card'))); $('scn').addEventListener('focusout', () => peek());
-  if (big) { hero = new LIVE.Player(document.createElement('canvas'), { cap: 1600 }); if (!hero.ok) hero = null; else LIVE.ready.then(() => { hero.fonts = 1; hero.scene && cfg.live && hero.draw(); }); new IntersectionObserver(v => { heroSeen = v[0].isIntersecting; hero?.play(heroSeen && cfg.live && !still.matches); }).observe(big); if (hero) setInterval(() => still.matches && cfg.live && hero.draw(), 5000); }
+  if (big) { hero = new LIVE.Player(document.createElement('canvas'), { cap: 1600 }); if (!hero.ok) hero = null; else LIVE.ready.then(() => { hero.fonts = 1; hero.scene && cfg.live && hero.draw(); }); new IntersectionObserver(v => { heroSeen = v[0].isIntersecting; hero?.play(heroSeen && cfg.live && !still.matches); yard.play(heroSeen && !still.matches); }).observe(big); if (hero) setInterval(() => still.matches && cfg.live && hero.draw(), 5000); }
   let was = '';
   show = keep => {
     LIVE.h24 = cfg.h24; cards(); $('nm').textContent = cfg.name || 'Your mix'; $('sub').textContent = `${LAYOUTS[cfg.layout][0]} with ${SKINS[cfg.skin][0]}. ${LAYOUTS[cfg.layout][1]}.` + (cfg.live ? ` Wallpaper: ${SCENES[sceneOf(cfg)].name}.` : '');
     document.querySelectorAll('[data-scene]').forEach(b => b.setAttribute('aria-pressed', cfg.live && b.dataset.scene == sceneOf(cfg))); $('cz').value = cfg.clockSize; $('czv').textContent = Math.round(cfg.clockSize * 100) + '%'; $('auto').disabled = !cfg.scene;
+    for (const [a, v] of [['shelf', cfg.shelf], ['place', cfg.place]]) document.querySelectorAll(`button[data-${a}]`).forEach(b => b.setAttribute('aria-pressed', b.dataset[a] == v)); document.querySelectorAll('[data-pet]').forEach(b => b.matches('.card') && b.setAttribute('aria-pressed', cfg.petOn && cfg.pets.includes(b.dataset.pet))); $('pz').value = cfg.petSize; $('pzv').textContent = Math.round(cfg.petSize * 100) + '%'; { const k = JSON.stringify([cfg.lists, st.shelves]); if (k != lists.was) { lists.was = k; lists(); } }
     document.querySelectorAll('#gal .card').forEach((c, i) => c.setAttribute('aria-pressed', all()[i].name == cfg.name));
     document.querySelectorAll('[data-l]').forEach(b => b.setAttribute('aria-pressed', b.dataset.l == cfg.layout)); document.querySelectorAll('[data-s]').forEach(b => b.setAttribute('aria-pressed', b.dataset.s == cfg.skin));
     $('ac').value = cfg.accent || SKINS[cfg.skin][1]; $('sz').value = cfg.size; $('rd').value = cfg.round; $('szv').textContent = Math.round(cfg.size * 100) + '%'; $('rdv').textContent = Math.round(cfg.round * 100) + '%';
     document.querySelectorAll('[data-k]').forEach(i => i.checked = !!cfg[i.dataset.k]);
-    for (const [i, on] of [['sw-tb', !cfg.hideTaskbar], ['sw-fc', !cfg.off], ['sw-lv', cfg.live], ['sw-ck', cfg.clock]]) { const b = $(i); if (b) { b.setAttribute('aria-checked', !!on); b.lastChild.textContent = on ? 'On' : 'Off'; } }
-    if (big) { if (was != cfg.layout + cfg.skin) { ring = cfg.layout == 'orbit' && keep !== true && !cfg.live; was = cfg.layout + cfg.skin; } const w = big.clientWidth < 600 ? 640 : 1120; big.style.aspectRatio = w == 640 ? '1' : '16/9'; desk(big, cfg, st, w, ring); if (!cfg.live && ring === false && keep !== true) big.querySelector('.isl')?.classList.add('open'); big.style.backgroundImage = `url(${wall(cfg.skin)})`; if (hero) { hero.clock = cfg.clock; hero.size = cfg.clockSize; if (cfg.live) { hero.show(sceneOf(cfg)); hero.draw(); } hero.play(heroSeen && cfg.live && !still.matches); } if (win) { const f = document.createElement('div'); f.className = 'fake'; f.innerHTML = '<b></b><p>Sample window. Click its icon again to close it.</p>'; f.firstChild.textContent = win; big.querySelector('.desk').prepend(f); } }
+    for (const [i, on] of [['sw-tb', !cfg.hideTaskbar], ['sw-fc', !cfg.off], ['sw-lv', cfg.live], ['sw-ck', cfg.clock], ['sw-sh', cfg.shelfOn], ['sw-pt', cfg.petOn], ...Object.keys(SHELF_NAMES).map(k => ['sw-s-' + k, cfg.shelves[k]])]) { const b = $(i); if (b) { b.setAttribute('aria-checked', !!on); b.lastChild.textContent = on ? 'On' : 'Off'; } }
+    if (big) { if (was != cfg.layout + cfg.skin) { ring = cfg.layout == 'orbit' && keep !== true && !cfg.live; was = cfg.layout + cfg.skin; } const w = big.clientWidth < 600 ? 640 : cfg.shelfOn ? 1360 : 1120; big.style.aspectRatio = w == 640 ? '1' : '16/9'; desk(big, cfg, st, w, ring); if (!cfg.live && ring === false && keep !== true) big.querySelector('.isl')?.classList.add('open'); big.style.backgroundImage = `url(${wall(cfg.skin)})`; if (hero) { hero.clock = cfg.clock; hero.size = cfg.clockSize; if (cfg.live) { hero.show(sceneOf(cfg)); hero.draw(); } hero.play(heroSeen && cfg.live && !still.matches); } if (win) { const f = document.createElement('div'); f.className = 'fake'; f.innerHTML = '<b></b><p>Sample window. Click its icon again to close it.</p>'; f.firstChild.textContent = win; big.querySelector('.desk').prepend(f); } }
   };
   refresh = () => big && big.querySelectorAll('.fx').forEach(e => fillIn(e, cfg, st));
   r.addEventListener('click', e => {
     const b = e.target.closest('button'); if (!b || b.closest('#big')) return; const d = b.dataset;
-    if (d.scene) set({ scene: d.scene, live: true, wallpaper: false }); else if (d.i) use(all()[+d.i]); else if (d.del) set({ saved: cfg.saved.filter((_, i) => i != +d.del) }); else if (d.l) set({ layout: d.l, name: '' }); else if (d.s) set({ skin: d.s, name: '', accent: null });
+    if (d.pet) { const has = cfg.petOn && cfg.pets.includes(d.pet), v = !cfg.petOn ? [d.pet] : has ? cfg.pets.filter(i => i != d.pet) : [...cfg.pets, d.pet].slice(-4); set({ pets: v, petOn: v.length > 0 }); } else if (d.shelf) set({ shelf: d.shelf, shelfOn: true, spots: {} }); else if (d.place) set({ place: d.place, spots: {} }); else if (d.play) { if (!cfg.petOn) return say('Turn pets on first.'); if (T) quiet(call('play', { what: d.play })); else if (d.play == 'trick') yard.pets.forEach(p => p.trick()); else yard.toy(d.play); if (big && big.getBoundingClientRect().bottom < 80) big.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+    else if (d.off) edit(d.off, l => l.filter((_, i) => i != +d.n)); else if (d.addb) addApp(d.addb); else if (d.auto) set({ lists: { ...cfg.lists, [d.auto]: null } }); else if (d.file || d.folder) call('pick', { folder: !!d.folder }).then(a => a && put(d.file || d.folder, a)).catch(() => {});
+    else if (b.id == 'sw-sh') set({ shelfOn: !cfg.shelfOn }); else if (b.id == 'sw-pt') set({ petOn: !cfg.petOn, ...(!cfg.pets.length && { pets: ['byte'] }) }); else if (b.id.startsWith('sw-s-')) { const k = b.id.slice(5); set({ shelves: { ...cfg.shelves, [k]: !cfg.shelves[k] } }); }
+    else if (d.scene) set({ scene: d.scene, live: true, wallpaper: false }); else if (d.i) use(all()[+d.i]); else if (d.del) set({ saved: cfg.saved.filter((_, i) => i != +d.del) }); else if (d.l) set({ layout: d.l, name: '' }); else if (d.s) set({ skin: d.s, name: '', accent: null });
     else if (b.id == 'nx') step(1); else if (b.id == 'pv') step(-1); else if (b.id == 'ac0') set({ accent: null }); else if (b.id == 'sw-tb') set({ hideTaskbar: !cfg.hideTaskbar }); else if (b.id == 'sw-fc') set({ off: !cfg.off }); else if (b.id == 'sw-lv') set({ live: !cfg.live, ...(!cfg.live && { wallpaper: false }) }); else if (b.id == 'sw-ck') set({ clock: !cfg.clock }); else if (b.id == 'auto') set({ scene: null }); else if (b.id == 'qt') call('quit');
     if ((d.i || d.scene) && big && big.getBoundingClientRect().bottom < 80) big.scrollIntoView({ behavior: 'smooth', block: 'center' });
   });
   r.addEventListener('change', e => { const k = e.target.dataset.k; if (k) set({ [k]: e.target.checked, ...(k == 'wallpaper' && e.target.checked && { live: false }) }); });
-  let dt; r.addEventListener('input', e => { const p = { ac: ['accent', String], sz: ['size', Number], rd: ['round', Number], cz: ['clockSize', Number] }[e.target.id]; if (p) { clearTimeout(dt); const v = e.target.value; dt = setTimeout(() => set({ [p[0]]: p[1](v), ...(p[0] != 'clockSize' && { name: '' }) }), 90); } });
-  $('sv').addEventListener('submit', e => { e.preventDefault(); const name = $('svn').value.trim(); if (!name) return say('Type a name first.'); if (all().some(p => p.name == name)) return say('That name is taken. Try another.'); const { layout, skin, accent, round, scene } = cfg; $('svn').value = ''; set({ name, saved: [...cfg.saved, { name, layout, skin, accent, round, scene }] }); say(`Saved ${name}.`); });
+  let dt; r.addEventListener('input', e => { const p = { ac: ['accent', String], sz: ['size', Number], rd: ['round', Number], cz: ['clockSize', Number], pz: ['petSize', Number] }[e.target.id]; if (p) { clearTimeout(dt); const v = e.target.value; dt = setTimeout(() => set({ [p[0]]: p[1](v), ...(!['clockSize', 'petSize'].includes(p[0]) && { name: '' }) }), 90); } });
+  $('sv').addEventListener('submit', e => { e.preventDefault(); const name = $('svn').value.trim(); if (!name) return say('Type a name first.'); if (all().some(p => p.name == name)) return say('That name is taken. Try another.'); const { layout, skin, accent, round, scene, shelf, place, spots, shelves, pets } = cfg; $('svn').value = ''; set({ name, saved: [...cfg.saved, { name, layout, skin, accent, round, scene, shelf, place, spots, shelves, pets }] }); say(`Saved ${name}.`); });
+  r.addEventListener('keydown', e => { if (e.key == 'Enter' && e.target.dataset.add) addApp(e.target.dataset.add); });
   addEventListener('keydown', e => { if (e.target.closest?.('input') || !['ArrowRight', 'ArrowLeft'].includes(e.key) || e.ctrlKey || e.altKey || e.metaKey) return; step(e.key == 'ArrowRight' ? 1 : -1); });
   if (big) { let bw = 0; new ResizeObserver(() => { const n = big.clientWidth < 600; if (n !== bw) { bw = n; show(true); } }).observe(big); setInterval(refresh, 5000); }
-  if (T) { T.event.listen('notice', x => say(x.payload)); T.event.listen('config', x => { cfg = { ...DEFAULTS, ...x.payload }; show(); }); }
+  if (T) { T.event.listen('notice', x => say(x.payload)); T.event.listen('config', x => { cfg = fill(x.payload); show(); }); }
   document.fonts.ready.then(() => show());
 }
 (async () => {
-  if (T) { const d = await call('load'); cfg = { ...DEFAULTS, ...(d.config || {}) }; st = { icons: {}, apps: [], pins: cfg.pins || d.pins, stats: {}, media: null }; if (label == 'studio') studio(); else if (label == 'wall') await wallPage(); else await part(); }
-  else { try { cfg = { ...cfg, live: true, ...JSON.parse(localStorage.getItem('screens') || localStorage.getItem('facet') || '{}') }; } catch {} studio(); show(); }
+  if (T) { const d = await call('load'); cfg = fill(d.config || PRESETS[0]); st = { shelves: d.shelves, icons: {}, apps: [], pins: cfg.pins || d.pins, stats: {}, media: null }; if (label == 'studio') studio(); else if (label == 'wall') await wallPage(); else if (label == 'shelf') await shelfPage(); else if (label == 'pet') await petPage(); else await part(); }
+  else { try { const o = JSON.parse(localStorage.getItem('screens') || localStorage.getItem('facet') || 'null'); cfg = fill({ live: true, ...(o || PRESETS[0]) }); } catch {} studio(); show(); }
 })();
 }

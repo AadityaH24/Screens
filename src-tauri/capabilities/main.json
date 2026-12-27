@@ -1,1 +1,1 @@
-{ "identifier": "main", "description": "Everything Screens's own windows may do", "windows": ["bar", "dock", "orbit", "wall", "studio"], "permissions": ["core:default", "core:menu:default"] }
+{ "identifier": "main", "description": "Everything Screens's own windows may do", "windows": ["bar", "dock", "orbit", "wall", "shelf", "pet", "studio"], "permissions": ["core:default", "core:menu:default"] }

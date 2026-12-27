@@ -2,6 +2,7 @@
 #[cfg(not(windows))]
 compile_error!("Screens changes the Windows desktop, so it only builds for Windows.");
 
+mod shelves;
 mod win;
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
@@ -24,16 +25,21 @@ struct Changed {
     /// Name and small picture of the living wallpaper that is showing.
     still: Option<(String, Vec<u8>)>,
 }
-/// The bar or the dock. Its window keeps one size; `hits` are the solid pieces, and the rest lets clicks through.
+/// How a part's window behaves: at a screen edge, floating over everything, or lying on the desktop.
+#[derive(Default, Clone, Copy, PartialEq)]
+enum Kind { #[default] Edge, Air, Desk }
+/// The bar, the dock, the pets or the shelves. Its window keeps one size; `hits` are the solid pieces, and the rest lets clicks through.
 #[derive(Default, Clone)]
-struct Part { rect: [i32; 4], scale: f64, hits: Vec<[f64; 4]>, edge: u32, visible: bool, inside: bool, peek: bool, dwell: u32, away: u32 }
+struct Part { kind: Kind, rect: [i32; 4], scale: f64, hits: Vec<[f64; 4]>, edge: u32, visible: bool, inside: bool, peek: bool, dwell: u32, away: u32 }
 impl Part {
+    fn local(&self, x: i32, y: i32) -> [f64; 2] { [(x - self.rect[0]) as f64 / self.scale, (y - self.rect[1]) as f64 / self.scale] }
     fn hit(&self, x: i32, y: i32) -> bool {
         let (px, py) = ((x - self.rect[0]) as f64 / self.scale, (y - self.rect[1]) as f64 / self.scale);
         self.hits.iter().any(|h| px >= h[0] - 2. && py >= h[1] - 2. && px <= h[0] + h[2] + 2. && py <= h[1] + h[3] + 2.)
     }
     /// Is the pointer resting on the screen edge right where this part lives?
     fn at_edge(&self, x: i32, y: i32) -> bool {
+        if self.kind != Kind::Edge { return false; }
         let [l, t, _, h] = self.rect;
         let (px, py) = ((x - l) as f64 / self.scale, (y - t) as f64 / self.scale);
         let on = match self.edge { ABE_LEFT => (l..l + 2).contains(&x), ABE_BOTTOM => (t + h - 2..t + h).contains(&y), _ => (t..t + 2).contains(&y) };
@@ -46,6 +52,13 @@ impl Part {
         self.inside || self.peek || self.dwell > 0 || self.hits.iter().any(|h| px >= h[0] - D && py >= h[1] - D && px <= h[0] + h[2] + D && py <= h[1] + h[3] + D)
     }
     fn wanted(&self, cover: win::Cover, keep_clear: bool) -> bool {
+        match self.kind {
+            // Other windows simply cover the shelves.
+            Kind::Desk => return true,
+            // Pets never walk over a maximized window or a game.
+            Kind::Air => return cover == win::Cover::None,
+            Kind::Edge => {}
+        }
         match cover { win::Cover::None => true, win::Cover::Maximized => keep_clear || self.peek, win::Cover::Full => false }
     }
 }
@@ -58,7 +71,7 @@ type St<'a> = State<'a, Mutex<Changed>>;
 struct Live { apps: Vec<win::Win>, stats: win::Stats, media: Option<win::Media>, wall: String }
 #[derive(Default)]
 struct Pages { asleep: HashSet<String>, due: HashMap<String, Instant>, opening: HashSet<String>, orbit_wanted: bool }
-const PARTS: [&str; 3] = ["bar", "dock", "orbit"];
+const PARTS: [&str; 5] = ["bar", "dock", "orbit", "shelf", "pet"];
 /// Long enough for a page to finish laying itself out before it is paused.
 const LINGER: Duration = Duration::from_millis(1500);
 
@@ -300,7 +313,24 @@ fn apply(app: &AppHandle, old: &Value, new: &Value) {
     if on(old, "autostart") != on(new, "autostart") { win::autostart(on(new, "autostart")); }
     if on(old, "wallpaper") && !on(new, "wallpaper") { restore_wallpaper(app); }
     living(app, on(new, "live"));
+    extras(app, new);
     preload(app, new);
+}
+/// Open or close the shelves and the pets to match the settings. Both are on unless switched off.
+fn extras(app: &AppHandle, c: &Value) {
+    let any = ["games", "work", "recent"].iter().any(|k| c["shelves"][k] != false);
+    let pets = c["pets"].as_array().is_none_or(|p| !p.is_empty());
+    for (label, on) in [("shelf", c["shelfOn"] != false && any), ("pet", c["petOn"] != false && pets)] {
+        match (on, app.get_webview_window(label)) {
+            (true, None) => open(app, label),
+            (false, Some(w)) => {
+                let st: St = app.state();
+                st.lock().unwrap().parts.remove(label);
+                let _ = w.destroy();
+            }
+            _ => {}
+        }
+    }
 }
 /// With the Orbit layout the app ring is the main way to open things, so have it ready.
 fn preload(app: &AppHandle, c: &Value) {
@@ -312,7 +342,7 @@ fn preload(app: &AppHandle, c: &Value) {
 #[tauri::command]
 fn place(app: AppHandle, w: WebviewWindow, st: St, width: f64, height: f64, anchor: String, reserve: f64) -> Result<[f64; 4], String> {
     let label = w.label().to_string();
-    if !matches!(label.as_str(), "bar" | "dock") { return Err("Only the bar and dock can be placed".into()); }
+    let kind = match label.as_str() { "bar" | "dock" => Kind::Edge, "pet" => Kind::Air, "shelf" => Kind::Desk, _ => return Err("This window cannot be placed".into()) };
     let e = |e: tauri::Error| e.to_string();
     let m = app.primary_monitor().map_err(e)?.ok_or("No screen found")?;
     let s = m.scale_factor();
@@ -321,6 +351,25 @@ fn place(app: AppHandle, w: WebviewWindow, st: St, width: f64, height: f64, anch
     if let Some(t) = win::visible_taskbar_rect() {
         if t.right - t.left > t.bottom - t.top { if t.top <= my { r.top = t.bottom } else { r.bottom = t.top } }
         else if t.left <= mx { r.left = t.right } else { r.right = t.left }
+    }
+    if kind != Kind::Edge {
+        // Windows treats a window that covers the whole screen as a fullscreen app, so stay one pixel short.
+        r.top += 1;
+        let rect = [r.left, r.top, r.right - r.left, r.bottom - r.top];
+        win::move_to(hwnd(&w), rect[0], rect[1], rect[2], rect[3]);
+        let mut c = st.lock().unwrap();
+        let (cover, clear) = (c.cover, c.keep_clear);
+        let fresh = !c.parts.contains_key(&label);
+        let p = c.parts.entry(label.clone()).or_default();
+        p.kind = kind; p.rect = rect; p.scale = s;
+        let on = p.wanted(cover, clear);
+        p.visible = on;
+        drop(c);
+        if fresh { through(&w, true); }
+        if kind == Kind::Desk { win::above_desktop(hwnd(&w)); }
+        if on { w.show().map_err(e)?; wake(&app, &label); } else { let _ = w.hide(); rest(&app, &label); }
+        if kind == Kind::Desk { win::above_desktop(hwnd(&w)); }
+        return Ok([(rect[0] - mx) as f64 / s, (rect[1] - my) as f64 / s, mw as f64 / s, mh as f64 / s]);
     }
     let px = |v: f64| (v * s).round() as i32;
     let (rw, rh) = (r.right - r.left, r.bottom - r.top);
@@ -385,6 +434,7 @@ fn command(app: AppHandle, what: String) { act(&app, &what) }
 /// when the pointer rests on its edge of the screen.
 fn follow(app: AppHandle) {
     let mut step = 25u64;
+    let (mut ground, mut gaze) = (vec![], None);
     loop {
         thread::sleep(Duration::from_millis(step));
         doze(&app);
@@ -394,11 +444,11 @@ fn follow(app: AppHandle) {
             let st: St = app.state();
             let mut c = st.lock().unwrap();
             let (cover, clear) = (c.cover, c.keep_clear);
-            step = pace(cover, c.parts.values().any(|p| p.near(x, y)));
+            step = pace(cover, c.parts.values().any(|p| (p.kind == Kind::Edge || cover == win::Cover::None) && p.near(x, y)));
             for (l, p) in c.parts.iter_mut() {
                 let hit = p.visible && p.hit(x, y);
                 if hit != p.inside && !down { p.inside = hit; todo.push((l.clone(), Some(hit), None)); }
-                if cover == win::Cover::Maximized && !clear {
+                if p.kind == Kind::Edge && cover == win::Cover::Maximized && !clear {
                     p.dwell = if !p.visible && !down && p.at_edge(x, y) { p.dwell + 1 } else { 0 };
                     if p.dwell as u64 * 25 >= 250 { p.peek = true; p.away = 0; }
                     p.away = if p.inside || p.at_edge(x, y) || down { 0 } else { p.away + 1 };
@@ -408,12 +458,26 @@ fn follow(app: AppHandle) {
                 if on != p.visible { p.visible = on; todo.push((l.clone(), None, Some(on))); }
             }
         }
+        // Pets walk along the top of the dock, and watch the pointer when it comes close.
+        let pet = { let st: St = app.state(); let c = st.lock().unwrap(); c.parts.get("pet").filter(|p| p.visible).map(|p| (footing(p, c.parts.get("dock")), p.near(x, y).then(|| p.local(x, y)))) };
+        match pet {
+            Some((g, z)) => {
+                if g != ground { ground = g; let _ = app.emit_to("pet", "ground", &ground); }
+                if z != gaze { gaze = z; let _ = app.emit_to("pet", "gaze", gaze); }
+            }
+            None => ground = vec![[-1.; 4]],
+        }
         for (l, inside, show) in todo {
             let Some(w) = app.get_webview_window(&l) else { continue };
             if let Some(i) = inside { through(&w, !i); let _ = app.emit_to(l.as_str(), "pointer", i); }
             if let Some(on) = show { let _ = if on { wake(&app, &l); w.show() } else { rest(&app, &l); w.hide() }; }
         }
     }
+}
+
+/// The solid pieces of a dock at the bottom of the screen, as the pets' window sees them.
+fn footing(pet: &Part, dock: Option<&Part>) -> Vec<[f64; 4]> {
+    dock.filter(|d| d.visible && d.edge == ABE_BOTTOM).map(|d| d.hits.iter().map(|h| { let [x, y] = pet.local(d.rect[0], d.rect[1]); [x + h[0], y + h[1], h[2], h[3]] }).collect()).unwrap_or_default()
 }
 
 /// Milliseconds until the next look at the pointer.
@@ -423,6 +487,18 @@ fn pace(cover: win::Cover, near: bool) -> u64 {
 
 #[tauri::command(async)]
 fn icon(target: String) -> Option<String> { win::com_init(); win::icon_png(&target).map(|b| format!("data:image/png;base64,{}", B64.encode(b))) }
+#[tauri::command(async)]
+fn cover(target: String) -> Option<String> { win::com_init(); shelves::cover(&target) }
+#[tauri::command(async)]
+fn shelves() -> shelves::Shelves { win::com_init(); shelves::load() }
+#[tauri::command(async)]
+fn apps() -> Vec<shelves::Item> { win::com_init(); shelves::apps() }
+#[tauri::command(async)]
+fn pick(w: WebviewWindow, folder: bool) -> Option<shelves::Item> { win::pick(hwnd(&w).0 as isize, folder) }
+#[tauri::command]
+fn reveal(target: String) { win::reveal(&target) }
+#[tauri::command]
+fn play(app: AppHandle, what: String) { let _ = app.emit_to("pet", "play", what); }
 #[tauri::command]
 fn focus(hwnd: isize) { win::focus(hwnd) }
 #[tauri::command]
@@ -491,6 +567,7 @@ fn watch(app: AppHandle) {
     let mut player = win::MediaWatch::new(tx.clone()).ok();
     let (mut names, mut cpu, mut screen, mut tray) = (win::Names::default(), win::Cpu::default(), None, win::tray().map(|h| h.0 as isize));
     let mut play = Value::Null;
+    let mut opened = shelves::recent_stamp();
     let (mut next, mut rounds, mut seen) = (Instant::now(), 0u32, Instant::now());
     loop {
         let mut woke = vec![];
@@ -523,6 +600,7 @@ fn watch(app: AppHandle) {
             // `follow` shows and hides the parts to match.
             c.cover = cover;
             drop(c);
+            if let Some(w) = app.get_webview_window("shelf").filter(|w| win::shown(hwnd(w))) { win::above_desktop(hwnd(&w)); }
             if again { tell_all(&app, "relayout", Value::Null); }
         }
         let full = { let st: St = app.state(); let x = st.lock().unwrap().cover == win::Cover::Full; x };
@@ -545,6 +623,11 @@ fn watch(app: AppHandle) {
         }
         if round && !full {
             picture(&app);
+            if rounds > 2 { extras(&app, &read_config(&app)); }
+            if app.get_webview_window("shelf").is_some() {
+                let s = shelves::recent_stamp();
+                if s != opened { opened = s; let a = app.clone(); thread::spawn(move || { win::com_init(); let _ = a.emit_to("shelf", "shelves", shelves::load()); }); }
+            }
             let z = app.primary_monitor().ok().flatten().map(|m| (*m.size(), m.scale_factor().to_bits(), *m.position()));
             if z != screen { let first = screen.is_none(); screen = z; if !first { tell_all(&app, "relayout", Value::Null); if let Some(w) = app.get_webview_window("wall") { rehang(&app, w); } } }
             // Explorer takes the wallpaper window with it when it restarts.
@@ -581,7 +664,7 @@ fn selftest() {
     let hidden = win::visible_taskbar_rect().is_none();
     win::restore_taskbar(state);
     let (wins, cover) = win::windows_open(&mut Default::default());
-    let r = json!({ "desktop": win::desktop_test(), "events": events, "stats": win::stats(&mut cpu, 0, true), "taskbar_state": state, "hidden": hidden, "state_after": win::taskbar_state(), "windows": wins, "pins": win::taskbar_pins(),
+    let r = json!({ "shelves": shelves::load(), "apps": shelves::apps().len(), "desktop": win::desktop_test(), "events": events, "stats": win::stats(&mut cpu, 0, true), "taskbar_state": state, "hidden": hidden, "state_after": win::taskbar_state(), "windows": wins, "pins": win::taskbar_pins(),
         "explorer_icon_bytes": win::icon_png(r"C:\Windows\explorer.exe").map(|b| b.len()), "media": win::MediaWatch::new(tx).ok().and_then(|m| m.read(None)).is_some(), "wallpaper": win::wallpaper(), "cover": cover, "pointer": win::pointer() });
     let _ = fs::write("screens-selftest.json", serde_json::to_vec_pretty(&r).unwrap());
 }
@@ -603,7 +686,7 @@ fn main() {
         .manage(Mutex::new(Changed::default()))
         .manage(Mutex::new(Pages::default()))
         .manage(Mutex::new(Live::default()))
-        .invoke_handler(tauri::generate_handler![load, ready, save, place, hits, command, icon, focus, minimize, close, launch, start_menu, media, volume, studio, orbit, quit, wallpaper, still, backdrop])
+        .invoke_handler(tauri::generate_handler![load, ready, save, place, hits, command, icon, focus, minimize, close, launch, start_menu, media, volume, studio, orbit, quit, wallpaper, still, backdrop, cover, shelves, apps, pick, reveal, play])
         .on_window_event(|w, e| match e {
             // Closing the style window really closes it, which gives its memory back.
             WindowEvent::CloseRequested { api, .. } if w.label() != "studio" => { api.prevent_close(); let _ = w.hide(); }
@@ -628,6 +711,7 @@ fn main() {
             taskbar(&h, c["hideTaskbar"].as_bool().unwrap_or(false));
             if c.is_null() || !quiet { open_studio(&h); }
             living(&h, c["live"] == true);
+            extras(&h, &c);
             preload(&h, &c);
             let h2 = h.clone();
             thread::spawn(move || follow(h2));
@@ -698,6 +782,15 @@ mod tests {
         fs::write(new.join("config.json"), "{}").unwrap();
         assert!(!bring_settings(&old, &new) && fs::read_to_string(new.join("config.json")).unwrap() == "{}");
         let _ = fs::remove_dir_all(t);
+    }
+    #[test]
+    fn pets_and_shelves_know_their_place() {
+        let kind = |kind| Part { kind, ..part() };
+        assert!(kind(Kind::Desk).wanted(Maximized, false) && kind(Kind::Air).wanted(None, false) && !kind(Kind::Air).wanted(Maximized, true));
+        assert!(!kind(Kind::Air).at_edge(800, 0));
+        let dock = Part { rect: [0, 900, 1920, 180], scale: 1.25, hits: vec![[600., 40., 300., 80.]], edge: ABE_BOTTOM, visible: true, ..Default::default() };
+        assert_eq!(footing(&part(), Some(&dock)), vec![[600., 760., 300., 80.]]);
+        assert!(footing(&part(), Some(&Part { visible: false, ..dock })).is_empty());
     }
     #[test]
     fn steps_aside() {
