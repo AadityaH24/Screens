@@ -1,0 +1,418 @@
+#![windows_subsystem = "windows"]
+#[cfg(not(windows))]
+compile_error!("Facet changes the Windows desktop, so it only builds for Windows.");
+
+mod win;
+
+use base64::{engine::general_purpose::STANDARD as B64, Engine};
+use serde_json::{json, Value};
+use std::{collections::HashMap, fs, path::PathBuf, process::{Child, Command}, sync::Mutex, thread, time::Duration};
+use tauri::{menu::{Menu, MenuItem}, tray::TrayIconBuilder, AppHandle, Emitter, Manager, PhysicalPosition, RunEvent, State, WebviewWindow, WindowEvent};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use windows::Win32::{Foundation::{HWND, RECT}, UI::Shell::{ABE_BOTTOM, ABE_LEFT, ABE_TOP}};
+
+/// What Facet has changed on this PC, so that every change can be undone.
+#[derive(Default)]
+struct Changed {
+    taskbar: Option<(u32, Option<Child>)>,
+    reserved: HashMap<String, (u32, [i32; 4])>,
+    parts: HashMap<String, Part>,
+    cover: win::Cover,
+    keep_clear: bool,
+}
+/// The bar or the dock. Its window keeps one size; `hits` are the solid pieces, and the rest lets clicks through.
+#[derive(Default, Clone)]
+struct Part { rect: [i32; 4], scale: f64, hits: Vec<[f64; 4]>, edge: u32, visible: bool, inside: bool, peek: bool, dwell: u32, away: u32 }
+impl Part {
+    fn hit(&self, x: i32, y: i32) -> bool {
+        let (px, py) = ((x - self.rect[0]) as f64 / self.scale, (y - self.rect[1]) as f64 / self.scale);
+        self.hits.iter().any(|h| px >= h[0] - 2. && py >= h[1] - 2. && px <= h[0] + h[2] + 2. && py <= h[1] + h[3] + 2.)
+    }
+    /// Is the pointer resting on the screen edge right where this part lives?
+    fn at_edge(&self, x: i32, y: i32) -> bool {
+        let [l, t, _, h] = self.rect;
+        let (px, py) = ((x - l) as f64 / self.scale, (y - t) as f64 / self.scale);
+        let on = match self.edge { ABE_LEFT => (l..l + 2).contains(&x), ABE_BOTTOM => (t + h - 2..t + h).contains(&y), _ => (t..t + 2).contains(&y) };
+        on && self.hits.iter().any(|r| if self.edge == ABE_LEFT { py >= r[1] && py <= r[1] + r[3] } else { px >= r[0] && px <= r[0] + r[2] })
+    }
+    fn wanted(&self, cover: win::Cover, keep_clear: bool) -> bool {
+        match cover { win::Cover::None => true, win::Cover::Maximized => keep_clear || self.peek, win::Cover::Full => false }
+    }
+}
+type St<'a> = State<'a, Mutex<Changed>>;
+
+fn dir(app: &AppHandle) -> PathBuf {
+    let d = app.path().app_config_dir().unwrap_or_else(|_| std::env::temp_dir().join("facet"));
+    let _ = fs::create_dir_all(&d);
+    d
+}
+fn hwnd(w: &WebviewWindow) -> HWND { w.hwnd().map(|h| HWND(h.0 as _)).unwrap_or_default() }
+fn read_config(app: &AppHandle) -> Value {
+    fs::read(dir(app).join("config.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null)
+}
+
+fn taskbar(app: &AppHandle, hide: bool) {
+    let st: St = app.state();
+    let mut c = st.lock().unwrap();
+    match (hide, c.taskbar.is_some()) {
+        (true, false) => {
+            let was = win::taskbar_state();
+            let dog = std::env::current_exe().ok().and_then(|e| Command::new(e).args(["--watchdog", &std::process::id().to_string(), &was.to_string()]).spawn().ok());
+            // No watchdog, no hiding: a crash must never leave someone without a taskbar.
+            if dog.is_some() { win::hide_taskbar(); c.taskbar = Some((was, dog)); }
+        }
+        (false, true) => {
+            if let Some((was, dog)) = c.taskbar.take() {
+                win::restore_taskbar(was);
+                if let Some(mut d) = dog { let _ = d.kill(); let _ = d.wait(); }
+            }
+        }
+        _ => {}
+    }
+}
+fn restore_wallpaper(app: &AppHandle) {
+    let f = dir(app).join("original-wallpaper.txt");
+    if let Ok(p) = fs::read_to_string(&f) {
+        let copy = dir(app).join("original-wallpaper.img");
+        // Windows overwrites its own cached copy, so use ours in that case.
+        let cached = p.contains(r"\Themes\") && copy.exists();
+        win::set_wallpaper(if !cached && (p.is_empty() || PathBuf::from(&p).exists()) { p.clone() } else { copy.to_string_lossy().into_owned() }.as_str());
+        let _ = fs::remove_file(f);
+    }
+}
+fn undo_everything(app: &AppHandle) {
+    taskbar(app, false);
+    restore_wallpaper(app);
+    let st: St = app.state();
+    for (label, _) in st.lock().unwrap().reserved.drain() {
+        if let Some(w) = app.get_webview_window(&label) { win::unreserve(hwnd(&w)); }
+    }
+}
+fn open_studio(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("studio") { let _ = w.show(); let _ = w.unminimize(); let _ = w.set_focus(); }
+}
+fn toggle_orbit(app: &AppHandle) {
+    let Some(w) = app.get_webview_window("orbit") else { return };
+    if w.is_visible().unwrap_or(false) { let _ = w.hide(); return; }
+    let (Ok(c), Ok(s)) = (app.cursor_position(), w.outer_size()) else { return };
+    let (mut x, mut y) = (c.x as i32 - s.width as i32 / 2, c.y as i32 - s.height as i32 / 2);
+    if let Ok(Some(m)) = app.monitor_from_point(c.x, c.y) {
+        let (p, z) = (m.position(), m.size());
+        x = x.clamp(p.x, (p.x + z.width as i32 - s.width as i32).max(p.x));
+        y = y.clamp(p.y, (p.y + z.height as i32 - s.height as i32).max(p.y));
+    }
+    let _ = w.set_position(PhysicalPosition::new(x, y));
+    let _ = w.emit("orbit", ());
+    let _ = w.show();
+    let _ = w.set_focus();
+}
+
+#[tauri::command]
+fn load(app: AppHandle) -> Value { json!({ "config": read_config(&app), "pins": win::taskbar_pins() }) }
+
+#[tauri::command]
+fn save(app: AppHandle, config: Value) -> Result<(), String> {
+    let old = read_config(&app);
+    // Write beside the file, then swap, so that a crash cannot leave half a config.
+    let (f, t) = (dir(&app).join("config.json"), dir(&app).join("config.tmp"));
+    fs::write(&t, serde_json::to_vec_pretty(&config).unwrap_or_default()).and_then(|_| fs::rename(&t, &f)).map_err(|e| format!("Could not save settings: {e}"))?;
+    apply(&app, &old, &config);
+    let _ = app.emit("config", config);
+    Ok(())
+}
+fn apply(app: &AppHandle, old: &Value, new: &Value) {
+    let on = |v: &Value, k: &str| v[k].as_bool().unwrap_or(false);
+    taskbar(app, on(new, "hideTaskbar"));
+    if on(old, "autostart") != on(new, "autostart") { win::autostart(on(new, "autostart")); }
+    if on(old, "wallpaper") && !on(new, "wallpaper") { restore_wallpaper(app); }
+}
+
+/// The page says how big it is and where it belongs; sizes are in CSS pixels.
+/// Returns [x, y, screen width, screen height] in CSS pixels, for lining up the frosted backdrop.
+#[tauri::command]
+fn place(app: AppHandle, w: WebviewWindow, st: St, width: f64, height: f64, anchor: String, reserve: f64) -> Result<[f64; 4], String> {
+    let label = w.label().to_string();
+    if !matches!(label.as_str(), "bar" | "dock") { return Err("Only the bar and dock can be placed".into()); }
+    let e = |e: tauri::Error| e.to_string();
+    let m = app.primary_monitor().map_err(e)?.ok_or("No screen found")?;
+    let s = m.scale_factor();
+    let (mx, my, mw, mh) = (m.position().x, m.position().y, m.size().width as i32, m.size().height as i32);
+    let mut r = RECT { left: mx, top: my, right: mx + mw, bottom: my + mh };
+    if let Some(t) = win::visible_taskbar_rect() {
+        if t.right - t.left > t.bottom - t.top { if t.top <= my { r.top = t.bottom } else { r.bottom = t.top } }
+        else if t.left <= mx { r.left = t.right } else { r.right = t.left }
+    }
+    let px = |v: f64| (v * s).round() as i32;
+    let (rw, rh) = (r.right - r.left, r.bottom - r.top);
+    let (cw, ch) = (px(width).min(rw), px(height).min(rh));
+    let mut c = st.lock().unwrap();
+    if cw < 2 || ch < 2 {
+        c.parts.remove(&label);
+        if c.reserved.remove(&label).is_some() { win::unreserve(hwnd(&w)); }
+        let _ = w.hide();
+        return Ok([0.; 4]);
+    }
+    let (edge, rect) = match anchor.as_str() {
+        "left" => (ABE_LEFT, [r.left, r.top, cw, rh]),
+        "bottom" => (ABE_BOTTOM, [r.left, r.bottom - ch, rw, ch]),
+        _ => (ABE_TOP, [r.left, r.top, rw, ch]),
+    };
+    let [x, y, ww, hh] = rect;
+    win::move_to(hwnd(&w), x, y, ww, hh);
+    let t = px(reserve);
+    if t > 0 {
+        let k = match edge {
+            ABE_LEFT => [r.left, r.top, r.left + t, r.bottom],
+            ABE_BOTTOM => [r.left, r.bottom - t, r.right, r.bottom],
+            _ => [r.left, r.top, r.right, r.top + t],
+        };
+        if c.reserved.get(&label) != Some(&(edge, k)) {
+            win::reserve(hwnd(&w), edge, RECT { left: k[0], top: k[1], right: k[2], bottom: k[3] }, !c.reserved.contains_key(&label));
+            c.reserved.insert(label.clone(), (edge, k));
+        }
+    } else if c.reserved.remove(&label).is_some() { win::unreserve(hwnd(&w)); }
+    c.keep_clear = c.reserved.len() > 0;
+    let (cover, clear) = (c.cover, c.keep_clear);
+    let fresh = !c.parts.contains_key(&label);
+    let p = c.parts.entry(label).or_default();
+    p.rect = rect; p.scale = s; p.edge = edge;
+    if fresh { through(&w, true); }
+    let on = p.wanted(cover, clear);
+    if on != p.visible || fresh { p.visible = on; if on { w.show().map_err(e)?; } else { w.hide().map_err(e)?; } }
+    Ok([(x - mx) as f64 / s, (y - my) as f64 / s, mw as f64 / s, mh as f64 / s])
+}
+/// Let the mouse reach whatever is behind this window, or not.
+fn through(w: &WebviewWindow, on: bool) {
+    let w2 = w.clone();
+    let _ = w.run_on_main_thread(move || {
+        let _ = w2.set_ignore_cursor_events(on);
+        // Changing that rewrites the window's styles, so set ours again.
+        win::never_activate(hwnd(&w2));
+    });
+}
+#[tauri::command]
+fn hits(w: WebviewWindow, st: St, rects: Vec<[f64; 4]>) {
+    if let Some(p) = st.lock().unwrap().parts.get_mut(w.label()) { p.hits = rects; }
+}
+#[tauri::command]
+fn command(app: AppHandle, what: String) { act(&app, &what) }
+
+/// Follows the pointer: makes only the solid pieces clickable, and brings a hidden bar back
+/// when the pointer rests on its edge of the screen.
+fn follow(app: AppHandle) {
+    const STEP: u64 = 25;
+    loop {
+        thread::sleep(Duration::from_millis(STEP));
+        let (x, y, down) = win::pointer();
+        let mut todo = vec![];
+        {
+            let st: St = app.state();
+            let mut c = st.lock().unwrap();
+            let (cover, clear) = (c.cover, c.keep_clear);
+            for (l, p) in c.parts.iter_mut() {
+                let hit = p.visible && p.hit(x, y);
+                if hit != p.inside && !down { p.inside = hit; todo.push((l.clone(), Some(hit), None)); }
+                if cover == win::Cover::Maximized && !clear {
+                    p.dwell = if !p.visible && !down && p.at_edge(x, y) { p.dwell + 1 } else { 0 };
+                    if p.dwell as u64 * STEP >= 250 { p.peek = true; p.away = 0; }
+                    p.away = if p.inside || p.at_edge(x, y) || down { 0 } else { p.away + 1 };
+                    if p.away as u64 * STEP >= 600 { p.peek = false; }
+                } else { p.peek = false; p.away = 0; }
+                let on = p.wanted(cover, clear);
+                if on != p.visible { p.visible = on; todo.push((l.clone(), None, Some(on))); }
+            }
+        }
+        for (l, inside, show) in todo {
+            let Some(w) = app.get_webview_window(&l) else { continue };
+            if let Some(i) = inside { through(&w, !i); let _ = app.emit_to(l.as_str(), "pointer", i); }
+            if let Some(on) = show { let _ = if on { w.show() } else { w.hide() }; }
+        }
+    }
+}
+
+#[tauri::command(async)]
+fn icon(target: String) -> Option<String> { win::com_init(); win::icon_png(&target).map(|b| format!("data:image/png;base64,{}", B64.encode(b))) }
+#[tauri::command]
+fn focus(hwnd: isize) { win::focus(hwnd) }
+#[tauri::command]
+fn minimize(hwnd: isize) { win::minimize(hwnd) }
+#[tauri::command]
+fn close(hwnd: isize) { win::close(hwnd) }
+#[tauri::command]
+fn launch(target: String) -> Result<(), String> { win::launch(&target) }
+#[tauri::command]
+fn start_menu() { win::start_menu() }
+#[tauri::command(async)]
+fn media(what: String) { win::com_init(); win::media_do(&what) }
+#[tauri::command(async)]
+fn volume(value: u32) { win::com_init(); win::set_volume(value) }
+#[tauri::command]
+fn studio(app: AppHandle) { open_studio(&app) }
+#[tauri::command]
+fn orbit(app: AppHandle) { toggle_orbit(&app) }
+#[tauri::command]
+fn quit(app: AppHandle) { app.exit(0) }
+
+#[tauri::command(async)]
+fn wallpaper(app: AppHandle, jpeg: String) -> Result<(), String> {
+    let b = B64.decode(jpeg).map_err(|e| e.to_string())?;
+    let d = dir(&app);
+    let now = win::wallpaper();
+    if !d.join("original-wallpaper.txt").exists() {
+        if !now.is_empty() { fs::copy(&now, d.join("original-wallpaper.img")).map_err(|e| format!("Could not back up your wallpaper, so it was left alone: {e}"))?; }
+        fs::write(d.join("original-wallpaper.txt"), &now).map_err(|e| e.to_string())?;
+    }
+    // Windows ignores a new picture under the same name, so alternate between two.
+    let f = d.join(if now.ends_with("wall-a.jpg") { "wall-b.jpg" } else { "wall-a.jpg" });
+    fs::write(&f, b).map_err(|e| e.to_string())?;
+    win::set_wallpaper(&f.to_string_lossy());
+    Ok(())
+}
+/// A small blurred copy of the wallpaper: the backdrop for frosted panels.
+#[tauri::command(async)]
+fn backdrop() -> Option<String> {
+    let b = fs::read(win::wallpaper()).ok()?;
+    let img = image::load_from_memory(&b).ok()?.thumbnail(240, 240).blur(5.);
+    let mut out = std::io::Cursor::new(vec![]);
+    img.to_rgb8().write_to(&mut out, image::ImageFormat::Jpeg).ok()?;
+    Some(format!("data:image/jpeg;base64,{}", B64.encode(out.into_inner())))
+}
+
+fn watch(app: AppHandle) {
+    win::com_init();
+    let (mut names, mut cpu, mut n) = (win::Names::default(), win::Cpu::default(), 0u32);
+    let (mut stats, mut media, mut apps, mut wall, mut screen, mut tray) = (Default::default(), None, vec![], String::new(), None, win::tray().map(|h| h.0 as isize));
+    loop {
+        let (now, cover) = win::windows_open(&mut names);
+        if now != apps { let _ = app.emit("apps", &now); apps = now; }
+        let full = cover == win::Cover::Full;
+        {
+            let st: St = app.state();
+            let mut c = st.lock().unwrap();
+            if c.taskbar.is_some() {
+                let t = win::tray().map(|h| h.0 as isize);
+                if t != tray { win::hide_taskbar(); c.reserved.clear(); let _ = app.emit("relayout", ()); }
+                tray = t;
+                win::keep_hidden();
+            }
+            // `follow` shows and hides the parts to match.
+            c.cover = cover;
+        }
+        if n % 3 == 0 && !full {
+            let s = win::stats(&mut cpu);
+            if s != stats { let _ = app.emit("stats", &s); stats = s; }
+            let m = win::media(media.as_ref());
+            if m != media { let _ = app.emit("media", &m); media = m; }
+            let w = win::wallpaper();
+            if w != wall { wall = w; let _ = app.emit("backdrop", ()); }
+            let z = app.primary_monitor().ok().flatten().map(|m| (*m.size(), m.scale_factor().to_bits(), *m.position()));
+            if z != screen { screen = z; let _ = app.emit("relayout", ()); }
+        }
+        if n % 20 == 0 { let _ = app.emit("apps", &apps); let _ = app.emit("stats", &stats); let _ = app.emit("media", &media); }
+        n = n.wrapping_add(1);
+        thread::sleep(Duration::from_millis(400));
+    }
+}
+
+/// Prints what the Windows calls return, without changing anything except a brief taskbar hide.
+fn selftest() {
+    win::com_init();
+    let mut cpu = win::Cpu::default();
+    let _ = win::stats(&mut cpu);
+    thread::sleep(Duration::from_millis(400));
+    let state = win::taskbar_state();
+    win::hide_taskbar();
+    let hidden = win::visible_taskbar_rect().is_none();
+    win::restore_taskbar(state);
+    let (wins, cover) = win::windows_open(&mut Default::default());
+    let r = json!({ "stats": win::stats(&mut cpu), "taskbar_state": state, "hidden": hidden, "state_after": win::taskbar_state(), "windows": wins, "pins": win::taskbar_pins(),
+        "explorer_icon_bytes": win::icon_png(r"C:\Windows\explorer.exe").map(|b| b.len()), "media": win::media(None).is_some(), "wallpaper": win::wallpaper(), "cover": cover, "pointer": win::pointer() });
+    let _ = fs::write("facet-selftest.json", serde_json::to_vec_pretty(&r).unwrap());
+}
+
+fn main() {
+    let a: Vec<String> = std::env::args().collect();
+    match a.get(1).map(String::as_str) {
+        Some("--watchdog") => return win::watchdog(a.get(2).and_then(|x| x.parse().ok()).unwrap_or(0), a.get(3).and_then(|x| x.parse().ok()).unwrap_or(0)),
+        Some("--selftest") => return selftest(),
+        _ => {}
+    }
+    let quiet = a.iter().any(|x| x == "--quiet");
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| open_studio(app)))
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .manage(Mutex::new(Changed::default()))
+        .invoke_handler(tauri::generate_handler![load, save, place, hits, command, icon, focus, minimize, close, launch, start_menu, media, volume, studio, orbit, quit, wallpaper, backdrop])
+        .on_window_event(|w, e| match e {
+            WindowEvent::CloseRequested { api, .. } => { api.prevent_close(); let _ = w.hide(); }
+            WindowEvent::Focused(false) if w.label() == "orbit" => { let _ = w.hide(); }
+            _ => {}
+        })
+        .setup(move |app| {
+            let h = app.handle().clone();
+            for l in ["bar", "dock"] { if let Some(w) = app.get_webview_window(l) { win::never_activate(hwnd(&w)); } }
+            let item = |id: &str, t: &str| MenuItem::with_id(app, id, t, true, None::<&str>);
+            let menu = Menu::with_items(app, &[&item("studio", "Choose a style")?, &item("next", "Next style")?, &item("taskbar", "Windows taskbar on or off")?, &item("facet", "Facet bar and dock on or off")?, &item("quit", "Quit and restore Windows")?])?;
+            let mut t = TrayIconBuilder::new().menu(&menu).tooltip("Facet").on_menu_event(|app, e| act(app, e.id().as_ref()));
+            if let Some(i) = app.default_window_icon() { t = t.icon(i.clone()); }
+            t.build(app)?;
+            for (keys, what) in [("ctrl+alt+s", "studio"), ("ctrl+alt+right", "next"), ("ctrl+alt+left", "prev"), ("ctrl+alt+space", "orbit"), ("ctrl+alt+t", "taskbar"), ("ctrl+alt+b", "facet")] {
+                // Another program may already own a shortcut; the rest still work.
+                let _ = app.global_shortcut().on_shortcut(keys, move |app, _, e| if e.state() == ShortcutState::Pressed { act(app, what) });
+            }
+            let c = read_config(&h);
+            taskbar(&h, c["hideTaskbar"].as_bool().unwrap_or(false));
+            if c.is_null() || !quiet { open_studio(&h); }
+            let h2 = h.clone();
+            thread::spawn(move || follow(h2));
+            thread::spawn(move || watch(h));
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("Facet could not start");
+    app.run(|app, e| if let RunEvent::Exit = e { undo_everything(app) });
+}
+fn act(app: &AppHandle, what: &str) {
+    match what {
+        "studio" => open_studio(app),
+        "orbit" => toggle_orbit(app),
+        "quit" => app.exit(0),
+        // Done here and not in a page, so that this way back always works.
+        "taskbar" => flip(app, "hideTaskbar"),
+        "facet" => flip(app, "off"),
+        // The studio page owns the list of presets, so it does the switching.
+        _ => { let _ = app.emit_to("studio", "do", what); }
+    }
+}
+fn flip(app: &AppHandle, key: &str) {
+    let mut c = read_config(app);
+    if !c.is_object() { c = json!({}); }
+    c[key] = json!(!c[key].as_bool().unwrap_or(false));
+    let _ = save(app.clone(), c);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use win::Cover::*;
+    fn part() -> Part { Part { rect: [0, 0, 1920, 400], scale: 1.25, hits: vec![[600., 10., 200., 40.]], edge: ABE_TOP, ..Default::default() } }
+    #[test]
+    fn only_solid_pieces_take_the_mouse() {
+        let p = part();
+        assert!(p.hit(800, 30));
+        assert!(!p.hit(800, 200) && !p.hit(100, 30));
+    }
+    #[test]
+    fn edge_wakes_only_where_the_part_is() {
+        let p = part();
+        assert!(p.at_edge(800, 0));
+        assert!(!p.at_edge(100, 0) && !p.at_edge(800, 20));
+    }
+    #[test]
+    fn steps_aside() {
+        let mut p = part();
+        assert!(p.wanted(None, false) && !p.wanted(Maximized, false) && p.wanted(Maximized, true) && !p.wanted(Full, true));
+        p.peek = true;
+        assert!(p.wanted(Maximized, false) && !p.wanted(Full, false));
+    }
+}

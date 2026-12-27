@@ -1,0 +1,19 @@
+@font-face{font-family:Rethink;src:url(fonts/rethink-sans.woff2);font-weight:400 800}@font-face{font-family:JetBrains;src:url(fonts/jetbrains-mono.woff2);font-weight:100 800}@font-face{font-family:Orbitron;src:url(fonts/orbitron.woff2);font-weight:400 900}@font-face{font-family:Pixelify;src:url(fonts/pixelify-sans.woff2);font-weight:400 700}@font-face{font-family:Nunito;src:url(fonts/nunito.woff2);font-weight:200 900}
+/* A skin is a set of variables. pan=panel, bd=border, r=radius, ic/ig=icon tile and glyph, ac=accent */
+.fx{--r:1.2em;--bd:0 solid #0000;--sh:none;--ic:none;--ig:var(--fg);--ir:.7em;--ib:0 solid #0000;--ish:none;--f:Rethink;--dr:9em;--fg:#fff;--hov:#ffffff30}
+.glass{--ac:#fff;--pan:#ffffff2e;--bd:1px solid #ffffff80;--r:1.6em;--sh:0 .4em 1em #0b1a4440;--ic:#ffffff38}
+.minimal{--fg:#24231f;--ac:#24231f;--pan:#f4f2ee;--r:.5em;--hov:#0000001a}
+.tiling{--fg:#cdd6f4;--ac:#a6e3a1;--pan:#1e1e2e;--bd:2px solid #cba6f7;--r:.7em;--f:JetBrains;--ig:#f5c2e7}
+.cyber{--fg:#05d9e8;--ac:#ff2a6d;--pan:#07071ce6;--bd:1px solid #05d9e8;--r:0em;--sh:0 0 .9em #05d9e880;--f:Orbitron;--ir:0em;--ib:1px solid var(--ac);--dr:0;--hov:#ff2a6d55}
+.tui{--fg:#5dfc7b;--ac:#5dfc7b;--pan:repeating-linear-gradient(#0000 0 2px,#0005 2px 3px),#0a0d0a;--bd:1px solid #5dfc7b;--r:0em;--f:JetBrains;--ir:0em;--dr:0;--hov:#5dfc7b40}
+.neu{--fg:#4c5768;--ac:#4a78e0;--pan:#dfe4ec;--r:1.5em;--sh:.35em .35em .7em #8f9ab077,-.2em -.2em .5em #ffffffcc;--ic:#dfe4ec;--ig:var(--ac);--ir:2em;--ish:inset .15em .15em .35em #aab3c4,inset -.15em -.15em .35em #fff;--hov:#cfd6e2}
+.clay{--fg:#4b3a6b;--ac:#ff8fb1;--pan:#fff4e2;--r:1.8em;--sh:0 .4em .8em #4b7ba866,inset 0 -.35em .5em #e9b98666,inset 0 .3em .4em #fff;--f:Nunito;--ic:var(--ac);--ig:#fff;--ir:1em;--ish:inset 0 -.3em .4em #0003,inset 0 .25em .3em #fff8;--hov:#ffd9e6}
+.brutal{--fg:#000;--ac:#23a094;--pan:#fff;--bd:3px solid #000;--r:0em;--sh:.35em .35em 0 #000;--ic:#ffc900;--ir:0em;--ib:2px solid #000;--dr:0;--hov:#ff90e8}
+.skeu{--fg:#2c2118;--ac:#a3322a;--pan:repeating-linear-gradient(90deg,#fff1 0 1px,#0000 1px 3px),linear-gradient(#e2e2e2,#909090);--bd:1px solid #555;--r:.7em;--sh:0 .35em .6em #000a,inset 0 1px 0 #fff;--ic:linear-gradient(#5b86b8,#1f436f);--ig:#fff;--ish:inset 0 .15em .1em #fff9,0 .2em .3em #0009;--hov:#ffffff66}
+.retro{--fg:#000;--ac:#000080;--pan:#c0c0c0;--r:0em;--sh:inset 2px 2px 0 #fff,inset -2px -2px 0 #404040;--f:Pixelify;--ic:#c0c0c0;--ig:var(--ac);--ir:0em;--ish:inset 2px 2px 0 #fff,inset -2px -2px 0 #404040;--dr:0;--hov:#dcdcdc}
+.aero{--fg:#083a66;--ac:#1593dd;--pan:linear-gradient(#fffffff2,#d8f3ffd9 48%,#a8e0ffd0 50%,#eafaffe6);--bd:1px solid #fff;--r:1.1em;--sh:0 .3em .8em #00508877;--ic:radial-gradient(ellipse at 50% 0,#fff 0 24%,#38b6ff 60%,#0668b8);--ig:#fff;--ir:3em;--ish:0 .15em .4em #00508888;--hov:#ffffffb0}
+.pixel{--fg:#3a2a4d;--ac:#e2575f;--pan:#fff0d0;--bd:4px solid #3a2a4d;--r:0em;--f:Pixelify;--ic:var(--ac);--ig:#fff;--ir:0em;--ib:3px solid #3a2a4d;--dr:0;--hov:#ffd3a0}
+.nebula{--fg:#efe6ff;--ac:#c77dff;--pan:linear-gradient(#120d2b,#120d2b) padding-box,conic-gradient(from 210deg,#ff5d8f,#c77dff,#3a86ff,#5ef2e0,#ff5d8f) border-box;--bd:2px solid #0000;--r:1.6em;--sh:0 0 1em #c77dff88;--ic:#ffffff12;--ir:2em}
+.blueprint{--fg:#fff;--ac:#ffd84d;--pan:#0e3a7a;--bd:1.500px dashed #fff;--r:0em;--f:JetBrains;--ir:0em;--ib:1px solid #ffffff88;--dr:0}
+.archive{--fg:#4e4b42;--ac:#8c4a35;--pan:linear-gradient(90deg,#4e4b42 0 .3em,#0000 .3em .5em,#4e4b42 .5em .55em,#0000 .55em),#dcd6bf;--r:0em;--sh:.25em .25em 0 #4e4b4255;--ic:#4e4b42;--ig:#dcd6bf;--ir:0em;--dr:0;--hov:#4e4b4230}
+.archive .p{padding-left:1em}.archive .hub{padding-left:0}
