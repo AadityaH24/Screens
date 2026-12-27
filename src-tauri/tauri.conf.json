@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Facet",
-  "version": "0.2.0",
-  "identifier": "app.facet.desktop",
+  "productName": "Screens",
+  "version": "0.3.0",
+  "identifier": "app.screens.desktop",
   "build": {
     "frontendDist": "../ui"
   },
@@ -17,7 +17,7 @@
     "windows": [
       {
         "label": "bar",
-        "title": "Facet bar",
+        "title": "Screens bar",
         "width": 400,
         "height": 60,
         "visible": false,
@@ -32,7 +32,7 @@
       },
       {
         "label": "dock",
-        "title": "Facet dock",
+        "title": "Screens dock",
         "width": 400,
         "height": 90,
         "visible": false,
@@ -47,7 +47,7 @@
       },
       {
         "label": "orbit",
-        "title": "Facet orbit",
+        "title": "Screens orbit",
         "width": 520,
         "height": 520,
         "visible": false,
@@ -57,17 +57,19 @@
         "resizable": false,
         "alwaysOnTop": true,
         "skipTaskbar": true,
-        "focus": false
+        "focus": false,
+        "create": false
       },
       {
         "label": "studio",
-        "title": "Facet",
+        "title": "Screens",
         "width": 1080,
         "height": 800,
         "minWidth": 420,
         "minHeight": 480,
         "visible": false,
-        "center": true
+        "center": true,
+        "create": false
       }
     ]
   },

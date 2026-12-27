@@ -22,7 +22,7 @@ const SLOTS = {
   date: () => new Date().toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }),
   title: s => esc((s.apps || []).find(a => a.focused)?.title || 'Desktop'),
   stats: s => `<span title="Processor use">CPU ${s.stats.cpu ?? 0}%</span><span title="Memory use">RAM ${s.stats.ram ?? 0}%</span>` + (s.stats.battery == null ? '' : `<span title="Battery">${s.stats.charging ? 'Chg' : 'Bat'} ${s.stats.battery}%</span>`),
-  eq: s => s.media ? EQ.map((h, i) => `<i class="${s.media.playing ? 'go' : ''}" style="height:${s.media.playing ? h : 20}%;--d:${-i * 170}ms"></i>`).join('') : '',
+  eq: s => s.media ? EQ.map((h, i) => `<i class="${s.media.playing ? 'go' : ''}" style="--h:${s.media.playing ? h / 100 : .2};--d:${-i * 170}ms"></i>`).join('') : '',
   art: s => s.media?.art ? `<img src="${s.media.art}" alt="">` : glyph('music'),
   track: s => s.media ? `<b>${esc(s.media.title)}</b><span>${esc(s.media.artist)}</span>` : '<b>Nothing playing</b><span>Start some music</span>',
   pp: s => glyph(s.media?.playing ? 'pause' : 'play'),

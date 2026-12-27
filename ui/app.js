@@ -11,7 +11,7 @@ const all = () => [...PRESETS, ...cfg.saved];
 async function set(patch) {
   cfg = { ...cfg, ...patch };
   if (T) { try { await call('save', { config: cfg }); } catch { return; } }
-  else { try { localStorage.setItem('facet', JSON.stringify(cfg)); } catch {} }
+  else { try { localStorage.setItem('screens', JSON.stringify(cfg)); } catch {} }
   show();
 }
 const use = p => set({ accent: null, round: 1, ...p });
@@ -38,7 +38,7 @@ async function appMenu(key) {
 async function barMenu() {
   if (!T) return;
   const go = (text, what) => ({ text, action: () => quiet(call('command', { what })) });
-  (await T.menu.Menu.new({ items: [go(cfg.hideTaskbar ? 'Turn Windows taskbar on' : 'Turn Windows taskbar off', 'taskbar'), go('Next style', 'next'), go('Choose a style', 'studio'), go('Turn Facet off', 'facet')] })).popup();
+  (await T.menu.Menu.new({ items: [go(cfg.hideTaskbar ? 'Turn Windows taskbar on' : 'Turn Windows taskbar off', 'taskbar'), go('Next style', 'next'), go('Choose a style', 'studio'), go('Hide the bar and dock', 'parts')] })).popup();
 }
 const ACT = {
   start: () => T ? call('start_menu') : say('In the app, this opens the Start menu.'), studio: () => T ? call('studio') : document.getElementById('styles')?.scrollIntoView({ behavior: 'smooth' }),
@@ -78,6 +78,15 @@ async function fit() {
   if (pos) { const s = root.style; s.setProperty('--bx', -pos[0] + 'px'); s.setProperty('--by', -pos[1] + 'px'); s.setProperty('--bw', pos[2] + 'px'); s.setProperty('--bh', pos[3] + 'px'); }
   hits(true);
 }
+// The bar is the one page that always exists, so it switches presets and paints wallpapers for the shortcuts.
+let painted;
+function paper() {
+  if (label != 'bar') return;
+  if (!cfg.wallpaper) { painted = null; return; }
+  if (painted == cfg.skin) return;
+  painted = cfg.skin;
+  setTimeout(() => { const d = devicePixelRatio, u = wall(cfg.skin, Math.max(1601, Math.round(screen.width * d)), Math.round(screen.height * d)); call('wallpaper', { jpeg: u.split(',')[1] }).catch(() => set({ wallpaper: false })); }, 50);
+}
 async function part() {
   document.body.className = 'solid'; wire(root);
   let bk = '';
@@ -85,11 +94,20 @@ async function part() {
   show = () => { draw(root, label, cfg, st); hitRO.disconnect(); root.querySelectorAll('.p').forEach(e => hitRO.observe(e)); root.classList.add('away'); fit(); };
   refresh = () => fillIn(root, cfg, st);
   const on = (e, f) => T.event.listen(e, x => f(x.payload));
-  await on('config', c => { cfg = { ...DEFAULTS, ...c }; if (c.pins) st.pins = c.pins; show(); }); await on('relayout', () => fit()); addEventListener('resize', () => hits());
+  const take = c => { cfg = { ...DEFAULTS, ...c }; if (c.pins) st.pins = c.pins; show(); paper(); };
+  await on('config', take);
+  // Sent when this page wakes: everything it may have missed while it was paused.
+  let paperName;
+  await on('sync', s => {
+    Object.assign(st, { apps: s.apps, stats: s.stats, media: s.media });
+    if (s.config && JSON.stringify({ ...DEFAULTS, ...s.config }) != JSON.stringify(cfg)) take(s.config); else if (label == 'orbit') show(); else refresh();
+    if (s.wall != paperName) { paperName = s.wall; back(); } icons();
+  });
+  if (label == 'bar') await on('do', w => step(w == 'next' ? 1 : -1)); await on('relayout', () => fit()); addEventListener('resize', () => hits());
   await T.webviewWindow.getCurrentWebviewWindow().listen('pointer', x => { root.classList.toggle('away', !x.payload); root._go?.(x.payload, x.payload ? 60 : 220); }); await on('backdrop', back);
   await on('apps', async a => { st.apps = a; refresh(); await icons(); }); await on('stats', s => { st.stats = s; refresh(); }); await on('media', m => { st.media = m; refresh(); });
-  if (label == 'orbit') { await on('orbit', show); addEventListener('keydown', e => e.key == 'Escape' && quiet(call('orbit'))); addEventListener('pointerdown', e => !e.target.closest('button,.hub') && quiet(call('orbit'))); }
-  await document.fonts.ready; show(); back(); icons(); setInterval(() => fillIn(root, cfg, st), 5000);
+  if (label == 'orbit') { addEventListener('keydown', e => e.key == 'Escape' && quiet(call('orbit'))); addEventListener('pointerdown', e => !e.target.closest('button,.hub') && quiet(call('orbit'))); }
+  await document.fonts.ready; show(); paper(); await quiet(call('ready')); icons(); setInterval(() => fillIn(root, cfg, st), 5000);
 }
 async function icons() {
   let got = false;
@@ -115,12 +133,12 @@ function studio() {
   document.body.className = 'st'; root.outerHTML = `<main id="view"></main>`; const r = document.getElementById('view');
   const tog = v => `<div class="tog">${v.map(([k, a, b]) => `<label><input type="checkbox" id="t-${k}" data-k="${k}"><span>${a}<small>${b}</small></span></label>`).join('')}</div>`;
   r.innerHTML = `<div class="band hero"><div class="head"><div><h1 id="nm"></h1><p id="sub"></p></div><div class="acts"><button class="ui" id="pv">Previous</button><button class="ui main" id="nx">Next style</button></div></div>${T ? '' : '<div class="stage big" id="big"></div><p>This is a preview with sample apps. Point at the island, click icons, or press the left and right arrow keys to switch styles.</p>'}</div>
-  ${T ? `<div class="band"><h2>On this PC</h2><div class="sws"><button class="ui" role="switch" id="sw-tb"><b>Windows taskbar</b><span></span></button><button class="ui" role="switch" id="sw-fc"><b>Facet bar and dock</b><span></span></button></div>${tog(TOG)}</div>` : ''}
+  ${T ? `<div class="band"><h2>On this PC</h2><div class="sws"><button class="ui" role="switch" id="sw-tb"><b>Windows taskbar</b><span></span></button><button class="ui" role="switch" id="sw-fc"><b>Bar and dock</b><span></span></button></div>${tog(TOG)}</div>` : ''}
   <div class="band" id="styles"><h2>Presets</h2><div class="gal" id="gal"></div></div>
   <div class="band mix"><h2>Mix your own</h2><section><h3>Layout</h3><div class="seg" id="lay"></div></section><section><h3>Skin</h3><div class="sks" id="sks"></div></section>
   <section class="tune"><label>Accent colour<br><input type="color" id="ac"> <button class="ui" id="ac0">Use the skin’s</button></label><label>Size <span id="szv"></span><input type="range" id="sz" min="0.8" max="1.5" step="0.05"></label><label>Roundness <span id="rdv"></span><input type="range" id="rd" min="0" max="2" step="0.1"></label></section>
   ${tog(T ? TOG2 : TOG2.slice(2))}<section><h3>Keep this mix</h3><form class="acts" id="sv"><input type="text" id="svn" maxlength="30" placeholder="Name your preset" aria-label="Preset name"><button class="ui main">Save preset</button></form></section></div>
-  <div class="band"><h2>Shortcuts${T ? '' : ' in the Windows app'}</h2><dl class="keys"><dt>Ctrl Alt →</dt><dd>Next style. Use ← for the previous one.</dd><dt>Ctrl Alt Space</dt><dd>Open the app ring at your pointer, in any layout.</dd><dt>Ctrl Alt S</dt><dd>Open this window.</dd><dt>Ctrl Alt T</dt><dd>Turn the Windows taskbar on or off.</dd><dt>Ctrl Alt B</dt><dd>Turn the Facet bar and dock on or off.</dd></dl>${T ? '<p style="margin-top:20px"><button class="ui" id="qt">Quit and restore Windows</button></p>' : ''}</div><div id="say" role="status"></div>`;
+  <div class="band"><h2>Shortcuts${T ? '' : ' in the Windows app'}</h2><dl class="keys"><dt>Ctrl Alt →</dt><dd>Next style. Use ← for the previous one.</dd><dt>Ctrl Alt Space</dt><dd>Open the app ring at your pointer, in any layout.</dd><dt>Ctrl Alt S</dt><dd>Open this window.</dd><dt>Ctrl Alt T</dt><dd>Turn the Windows taskbar on or off.</dd><dt>Ctrl Alt B</dt><dd>Turn the bar and dock on or off.</dd></dl>${T ? '<p style="margin-top:20px"><button class="ui" id="qt">Quit and restore Windows</button></p>' : ''}</div><div id="say" role="status"></div>`;
   const $ = i => document.getElementById(i); big = $('big'); if (big) wire(big);
   const demo = demoState(); demo.media.playing = false;
   let savedKey;
@@ -140,11 +158,8 @@ function studio() {
     document.querySelectorAll('[data-k]').forEach(i => i.checked = !!cfg[i.dataset.k]);
     for (const [i, k] of [['sw-tb', 'hideTaskbar'], ['sw-fc', 'off']]) { const b = $(i); if (b) { b.setAttribute('aria-checked', !cfg[k]); b.lastChild.textContent = cfg[k] ? 'Off' : 'On'; } }
     if (big) { if (was != cfg.layout + cfg.skin) { ring = cfg.layout == 'orbit' && keep !== true; was = cfg.layout + cfg.skin; } const w = big.clientWidth < 600 ? 640 : 1120; big.style.aspectRatio = w == 640 ? '1' : '16/9'; desk(big, cfg, st, w, ring); if (ring === false && keep !== true) big.querySelector('.isl')?.classList.add('open'); big.style.backgroundImage = `url(${wall(cfg.skin)})`; if (win) { const f = document.createElement('div'); f.className = 'fake'; f.innerHTML = '<b></b><p>Sample window. Click its icon again to close it.</p>'; f.firstChild.textContent = win; big.firstChild.prepend(f); } }
-    paper();
   };
   refresh = () => big && big.querySelectorAll('.fx').forEach(e => fillIn(e, cfg, st));
-  // Wallpaper is painted here at full screen size, because this window owns the preset list.
-  let painted; const paper = () => { if (!T || !cfg.wallpaper) { painted = null; return; } if (painted == cfg.skin) return; painted = cfg.skin; setTimeout(() => { const d = devicePixelRatio, u = wall(cfg.skin, Math.max(1601, Math.round(screen.width * d)), Math.round(screen.height * d)); call('wallpaper', { jpeg: u.split(',')[1] }).catch(() => set({ wallpaper: false })); }, 50); };
   r.addEventListener('click', e => {
     const b = e.target.closest('button'); if (!b || b.closest('#big')) return; const d = b.dataset;
     if (d.i) use(all()[+d.i]); else if (d.del) set({ saved: cfg.saved.filter((_, i) => i != +d.del) }); else if (d.l) set({ layout: d.l, name: '' }); else if (d.s) set({ skin: d.s, name: '', accent: null });
@@ -156,11 +171,11 @@ function studio() {
   $('sv').addEventListener('submit', e => { e.preventDefault(); const name = $('svn').value.trim(); if (!name) return say('Type a name first.'); if (all().some(p => p.name == name)) return say('That name is taken. Try another.'); const { layout, skin, accent, round } = cfg; $('svn').value = ''; set({ name, saved: [...cfg.saved, { name, layout, skin, accent, round }] }); say(`Saved ${name}.`); });
   addEventListener('keydown', e => { if (e.target.closest?.('input') || !['ArrowRight', 'ArrowLeft'].includes(e.key) || e.ctrlKey || e.altKey || e.metaKey) return; step(e.key == 'ArrowRight' ? 1 : -1); });
   if (big) { let bw = 0; new ResizeObserver(() => { const n = big.clientWidth < 600; if (n !== bw) { bw = n; show(true); } }).observe(big); setInterval(refresh, 5000); }
-  if (T) { T.event.listen('do', x => { const w = x.payload; if (w == 'next') step(1); else if (w == 'prev') step(-1); }); T.event.listen('config', x => { cfg = { ...DEFAULTS, ...x.payload }; show(); }); }
+  if (T) { T.event.listen('notice', x => say(x.payload)); T.event.listen('config', x => { cfg = { ...DEFAULTS, ...x.payload }; show(); }); }
   document.fonts.ready.then(() => show());
 }
 (async () => {
   if (T) { const d = await call('load'); cfg = { ...DEFAULTS, ...(d.config || {}) }; st = { icons: {}, apps: [], pins: cfg.pins || d.pins, stats: {}, media: null }; if (label == 'studio') studio(); else await part(); }
-  else { try { cfg = { ...cfg, ...JSON.parse(localStorage.getItem('facet') || '{}') }; } catch {} studio(); show(); }
+  else { try { cfg = { ...cfg, ...JSON.parse(localStorage.getItem('screens') || localStorage.getItem('facet') || '{}') }; } catch {} studio(); show(); }
 })();
 }

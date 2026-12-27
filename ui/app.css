@@ -18,8 +18,8 @@
 .fx .apps{display:flex;gap:.35em;align-items:center}.grow{flex:1}
 .fx .clk{font-weight:800;font-size:1.100em;font-variant-numeric:tabular-nums;white-space:nowrap}
 .fx .sts{display:flex;gap:.9em;font-size:.9em;white-space:nowrap;font-variant-numeric:tabular-nums}
-.fx .eq{display:flex;align-items:center;gap:2px;height:1.300em}.fx .eq:empty{display:none}.fx .eq i{width:3px;background:var(--ac);border-radius:var(--dr)}
-.fx .eq .go{animation:eq .9s var(--d) infinite alternate ease-in-out}@keyframes eq{to{height:25%}}
+.fx .eq{display:flex;align-items:center;gap:2px;height:1.300em}.fx .eq:empty{display:none}.fx .eq i{width:3px;height:100%;transform:scaleY(var(--h));background:var(--ac);border-radius:var(--dr)}
+.fx .eq .go{animation:eq .9s var(--d) infinite alternate ease-in-out}/* transform only: the graphics card does it, with no page layout */@keyframes eq{to{transform:scaleY(.25)}}
 .fx .ttl{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .v-bar.l-dock,.v-bar.l-split,.v-dock.l-taskbar{width:100%}
 .v-bar.l-dock{padding:.6em .8em .7em}.v-bar .bar{padding:.2em 1em .2em .4em}.v-bar .bar .ttl{flex:1}.v-bar .bar .eq{margin-left:auto}.v-bar.l-dock .bar{position:relative}

@@ -1,17 +1,19 @@
 #![windows_subsystem = "windows"]
 #[cfg(not(windows))]
-compile_error!("Facet changes the Windows desktop, so it only builds for Windows.");
+compile_error!("Screens changes the Windows desktop, so it only builds for Windows.");
 
 mod win;
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use serde_json::{json, Value};
-use std::{collections::HashMap, fs, path::PathBuf, process::{Child, Command}, sync::Mutex, thread, time::Duration};
-use tauri::{menu::{Menu, MenuItem}, tray::TrayIconBuilder, AppHandle, Emitter, Manager, PhysicalPosition, RunEvent, State, WebviewWindow, WindowEvent};
+use std::{collections::{HashMap, HashSet}, fs, path::{Path, PathBuf}, process::{Child, Command}, sync::{mpsc, Mutex}, thread, time::{Duration, Instant}};
+use tauri::{menu::{Menu, MenuItem}, tray::TrayIconBuilder, AppHandle, Emitter, Manager, PhysicalPosition, RunEvent, State, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use webview2_com::{Microsoft::Web::WebView2::Win32::ICoreWebView2_3, TrySuspendCompletedHandler};
 use windows::Win32::{Foundation::{HWND, RECT}, UI::Shell::{ABE_BOTTOM, ABE_LEFT, ABE_TOP}};
+use windows_core::Interface;
 
-/// What Facet has changed on this PC, so that every change can be undone.
+/// What Screens has changed on this PC, so that every change can be undone.
 #[derive(Default)]
 struct Changed {
     taskbar: Option<(u32, Option<Child>)>,
@@ -35,16 +37,118 @@ impl Part {
         let on = match self.edge { ABE_LEFT => (l..l + 2).contains(&x), ABE_BOTTOM => (t + h - 2..t + h).contains(&y), _ => (t..t + 2).contains(&y) };
         on && self.hits.iter().any(|r| if self.edge == ABE_LEFT { py >= r[1] && py <= r[1] + r[3] } else { px >= r[0] && px <= r[0] + r[2] })
     }
+    /// Close enough that the pointer could arrive any moment, or something is already going on.
+    fn near(&self, x: i32, y: i32) -> bool {
+        const D: f64 = 250.;
+        let (px, py) = ((x - self.rect[0]) as f64 / self.scale, (y - self.rect[1]) as f64 / self.scale);
+        self.inside || self.peek || self.dwell > 0 || self.hits.iter().any(|h| px >= h[0] - D && py >= h[1] - D && px <= h[0] + h[2] + D && py <= h[1] + h[3] + D)
+    }
     fn wanted(&self, cover: win::Cover, keep_clear: bool) -> bool {
         match cover { win::Cover::None => true, win::Cover::Maximized => keep_clear || self.peek, win::Cover::Full => false }
     }
 }
 type St<'a> = State<'a, Mutex<Changed>>;
 
+// ---------- pages: awake only while there is something to see ----------
+
+/// The latest readings, kept here so that a page that was paused can catch up in one message.
+#[derive(Default, Clone, serde::Serialize)]
+struct Live { apps: Vec<win::Win>, stats: win::Stats, media: Option<win::Media>, wall: String }
+#[derive(Default)]
+struct Pages { asleep: HashSet<String>, due: HashMap<String, Instant>, opening: HashSet<String>, orbit_wanted: bool }
+const PARTS: [&str; 3] = ["bar", "dock", "orbit"];
+/// Long enough for a page to finish laying itself out before it is paused.
+const LINGER: Duration = Duration::from_millis(1500);
+
+fn set_running(w: &WebviewWindow, on: bool) {
+    let _ = w.with_webview(move |v| unsafe {
+        let c = v.controller();
+        // Showing the page also resumes it. Pausing is a request: Edge may decline, and then it simply stays hidden.
+        let _ = c.SetIsVisible(on);
+        if !on {
+            if let Ok(p) = c.CoreWebView2().and_then(|p| p.cast::<ICoreWebView2_3>()) {
+                let _ = p.TrySuspend(&TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(()))));
+            }
+        }
+    });
+}
+fn wake(app: &AppHandle, label: &str) {
+    let slept = { let p: State<Mutex<Pages>> = app.state(); let mut p = p.lock().unwrap(); p.due.remove(label); p.asleep.remove(label) };
+    if slept {
+        if let Some(w) = app.get_webview_window(label) { set_running(&w, true); }
+        sync(app, label);
+    }
+}
+fn rest(app: &AppHandle, label: &str) {
+    let p: State<Mutex<Pages>> = app.state();
+    let mut p = p.lock().unwrap();
+    if !p.asleep.contains(label) { p.due.insert(label.into(), Instant::now() + LINGER); }
+}
+/// Pause the pages whose time has come. A page whose window is showing again is left alone.
+fn doze(app: &AppHandle) {
+    let now = Instant::now();
+    let due: Vec<String> = { let p: State<Mutex<Pages>> = app.state(); let p = p.lock().unwrap(); p.due.iter().filter(|(_, t)| **t <= now).map(|(l, _)| l.clone()).collect() };
+    for l in due {
+        let w = app.get_webview_window(&l);
+        let hidden = w.as_ref().is_some_and(|w| !w.is_visible().unwrap_or(true));
+        let p: State<Mutex<Pages>> = app.state();
+        let mut p = p.lock().unwrap();
+        // It may have been woken while we were looking.
+        if p.due.remove(&l).is_none() || !hidden { continue; }
+        p.asleep.insert(l);
+        drop(p);
+        if let Some(w) = w { set_running(&w, false); }
+    }
+}
+fn sync(app: &AppHandle, label: &str) {
+    let live: State<Mutex<Live>> = app.state();
+    let l = live.lock().unwrap().clone();
+    let _ = app.emit_to(label, "sync", json!({ "config": read_config(app), "apps": l.apps, "stats": l.stats, "media": l.media, "wall": l.wall }));
+}
+/// Tell only the pages that are awake; the others catch up when they wake.
+fn tell(app: &AppHandle, event: &str, data: impl serde::Serialize + Clone) {
+    let awake: Vec<&str> = { let p: State<Mutex<Pages>> = app.state(); let p = p.lock().unwrap(); PARTS.into_iter().filter(|l| !p.asleep.contains(*l)).collect() };
+    for l in awake { if app.get_webview_window(l).is_some() { let _ = app.emit_to(l, event, data.clone()); } }
+}
+/// Some changes need every page to lay itself out again, showing or not.
+fn tell_all(app: &AppHandle, event: &str, data: Value) {
+    for l in PARTS { if app.get_webview_window(l).is_some() { wake(app, l); rest(app, l); } }
+    let _ = app.emit(event, data);
+}
+/// Create a window the first time it is needed. Off the main thread, because building one waits for it.
+fn open(app: &AppHandle, label: &'static str) {
+    { let p: State<Mutex<Pages>> = app.state(); let mut p = p.lock().unwrap(); p.asleep.remove(label); if !p.opening.insert(label.into()) { return; } }
+    let app = app.clone();
+    thread::spawn(move || {
+        if let Some(c) = app.config().app.windows.iter().find(|w| w.label == label) {
+            if let Ok(w) = WebviewWindowBuilder::from_config(&app, c).and_then(|b| b.build()) {
+                if label == "studio" { let _ = w.show(); let _ = w.set_focus(); }
+            }
+        }
+        let p: State<Mutex<Pages>> = app.state();
+        p.lock().unwrap().opening.remove(label);
+    });
+}
+/// A page has loaded and is listening.
+#[tauri::command]
+fn ready(app: AppHandle, w: WebviewWindow) {
+    sync(&app, w.label());
+    if w.label() == "orbit" {
+        let wanted = { let p: State<Mutex<Pages>> = app.state(); let x = std::mem::take(&mut p.lock().unwrap().orbit_wanted); x };
+        if wanted { show_orbit(&app, &w) } else { rest(&app, "orbit") }
+    }
+}
+
 fn dir(app: &AppHandle) -> PathBuf {
-    let d = app.path().app_config_dir().unwrap_or_else(|_| std::env::temp_dir().join("facet"));
+    let d = app.path().app_config_dir().unwrap_or_else(|_| std::env::temp_dir().join("screens"));
     let _ = fs::create_dir_all(&d);
     d
+}
+/// Up to 0.2 the app was called Facet. Bring its settings along, once, and leave the old folder as it is.
+fn bring_settings(old: &Path, new: &Path) -> bool {
+    if new.join("config.json").exists() || !old.join("config.json").exists() { return false; }
+    // Settings go last: if anything fails, the next start tries again.
+    ["original-wallpaper.img", "original-wallpaper.txt", "config.json"].iter().all(|f| !old.join(f).exists() || fs::copy(old.join(f), new.join(f)).is_ok())
 }
 fn hwnd(w: &WebviewWindow) -> HWND { w.hwnd().map(|h| HWND(h.0 as _)).unwrap_or_default() }
 fn read_config(app: &AppHandle) -> Value {
@@ -89,11 +193,22 @@ fn undo_everything(app: &AppHandle) {
     }
 }
 fn open_studio(app: &AppHandle) {
-    if let Some(w) = app.get_webview_window("studio") { let _ = w.show(); let _ = w.unminimize(); let _ = w.set_focus(); }
+    match app.get_webview_window("studio") {
+        Some(w) => { let _ = w.show(); let _ = w.unminimize(); let _ = w.set_focus(); }
+        None => open(app, "studio"),
+    }
 }
 fn toggle_orbit(app: &AppHandle) {
-    let Some(w) = app.get_webview_window("orbit") else { return };
-    if w.is_visible().unwrap_or(false) { let _ = w.hide(); return; }
+    match app.get_webview_window("orbit") {
+        Some(w) if w.is_visible().unwrap_or(false) => { let _ = w.hide(); rest(app, "orbit"); }
+        // Still loading: `ready` shows it.
+        Some(_) | None if { let p: State<Mutex<Pages>> = app.state(); let x = p.lock().unwrap().opening.contains("orbit"); x } => want_orbit(app),
+        Some(w) => show_orbit(app, &w),
+        None => { want_orbit(app); open(app, "orbit"); }
+    }
+}
+fn want_orbit(app: &AppHandle) { let p: State<Mutex<Pages>> = app.state(); p.lock().unwrap().orbit_wanted = true; }
+fn show_orbit(app: &AppHandle, w: &WebviewWindow) {
     let (Ok(c), Ok(s)) = (app.cursor_position(), w.outer_size()) else { return };
     let (mut x, mut y) = (c.x as i32 - s.width as i32 / 2, c.y as i32 - s.height as i32 / 2);
     if let Ok(Some(m)) = app.monitor_from_point(c.x, c.y) {
@@ -102,7 +217,9 @@ fn toggle_orbit(app: &AppHandle) {
         y = y.clamp(p.y, (p.y + z.height as i32 - s.height as i32).max(p.y));
     }
     let _ = w.set_position(PhysicalPosition::new(x, y));
-    let _ = w.emit("orbit", ());
+    let slept = { let p: State<Mutex<Pages>> = app.state(); let x = p.lock().unwrap().asleep.contains("orbit"); x };
+    wake(app, "orbit");
+    if !slept { sync(app, "orbit"); }
     let _ = w.show();
     let _ = w.set_focus();
 }
@@ -117,7 +234,7 @@ fn save(app: AppHandle, config: Value) -> Result<(), String> {
     let (f, t) = (dir(&app).join("config.json"), dir(&app).join("config.tmp"));
     fs::write(&t, serde_json::to_vec_pretty(&config).unwrap_or_default()).and_then(|_| fs::rename(&t, &f)).map_err(|e| format!("Could not save settings: {e}"))?;
     apply(&app, &old, &config);
-    let _ = app.emit("config", config);
+    tell_all(&app, "config", config);
     Ok(())
 }
 fn apply(app: &AppHandle, old: &Value, new: &Value) {
@@ -125,6 +242,11 @@ fn apply(app: &AppHandle, old: &Value, new: &Value) {
     taskbar(app, on(new, "hideTaskbar"));
     if on(old, "autostart") != on(new, "autostart") { win::autostart(on(new, "autostart")); }
     if on(old, "wallpaper") && !on(new, "wallpaper") { restore_wallpaper(app); }
+    preload(app, new);
+}
+/// With the Orbit layout the app ring is the main way to open things, so have it ready.
+fn preload(app: &AppHandle, c: &Value) {
+    if c["layout"] == "orbit" && c["off"] != true && app.get_webview_window("orbit").is_none() { open(app, "orbit"); }
 }
 
 /// The page says how big it is and where it belongs; sizes are in CSS pixels.
@@ -150,6 +272,8 @@ fn place(app: AppHandle, w: WebviewWindow, st: St, width: f64, height: f64, anch
         c.parts.remove(&label);
         if c.reserved.remove(&label).is_some() { win::unreserve(hwnd(&w)); }
         let _ = w.hide();
+        drop(c);
+        rest(&app, &label);
         return Ok([0.; 4]);
     }
     let (edge, rect) = match anchor.as_str() {
@@ -174,11 +298,13 @@ fn place(app: AppHandle, w: WebviewWindow, st: St, width: f64, height: f64, anch
     c.keep_clear = c.reserved.len() > 0;
     let (cover, clear) = (c.cover, c.keep_clear);
     let fresh = !c.parts.contains_key(&label);
-    let p = c.parts.entry(label).or_default();
+    let p = c.parts.entry(label.clone()).or_default();
     p.rect = rect; p.scale = s; p.edge = edge;
     if fresh { through(&w, true); }
     let on = p.wanted(cover, clear);
     if on != p.visible || fresh { p.visible = on; if on { w.show().map_err(e)?; } else { w.hide().map_err(e)?; } }
+    drop(c);
+    if on { wake(&app, &label); } else { rest(&app, &label); }
     Ok([(x - mx) as f64 / s, (y - my) as f64 / s, mw as f64 / s, mh as f64 / s])
 }
 /// Let the mouse reach whatever is behind this window, or not.
@@ -200,23 +326,25 @@ fn command(app: AppHandle, what: String) { act(&app, &what) }
 /// Follows the pointer: makes only the solid pieces clickable, and brings a hidden bar back
 /// when the pointer rests on its edge of the screen.
 fn follow(app: AppHandle) {
-    const STEP: u64 = 25;
+    let mut step = 25u64;
     loop {
-        thread::sleep(Duration::from_millis(STEP));
+        thread::sleep(Duration::from_millis(step));
+        doze(&app);
         let (x, y, down) = win::pointer();
         let mut todo = vec![];
         {
             let st: St = app.state();
             let mut c = st.lock().unwrap();
             let (cover, clear) = (c.cover, c.keep_clear);
+            step = pace(cover, c.parts.values().any(|p| p.near(x, y)));
             for (l, p) in c.parts.iter_mut() {
                 let hit = p.visible && p.hit(x, y);
                 if hit != p.inside && !down { p.inside = hit; todo.push((l.clone(), Some(hit), None)); }
                 if cover == win::Cover::Maximized && !clear {
                     p.dwell = if !p.visible && !down && p.at_edge(x, y) { p.dwell + 1 } else { 0 };
-                    if p.dwell as u64 * STEP >= 250 { p.peek = true; p.away = 0; }
+                    if p.dwell as u64 * 25 >= 250 { p.peek = true; p.away = 0; }
                     p.away = if p.inside || p.at_edge(x, y) || down { 0 } else { p.away + 1 };
-                    if p.away as u64 * STEP >= 600 { p.peek = false; }
+                    if p.away as u64 * 25 >= 600 { p.peek = false; }
                 } else { p.peek = false; p.away = 0; }
                 let on = p.wanted(cover, clear);
                 if on != p.visible { p.visible = on; todo.push((l.clone(), None, Some(on))); }
@@ -225,9 +353,14 @@ fn follow(app: AppHandle) {
         for (l, inside, show) in todo {
             let Some(w) = app.get_webview_window(&l) else { continue };
             if let Some(i) = inside { through(&w, !i); let _ = app.emit_to(l.as_str(), "pointer", i); }
-            if let Some(on) = show { let _ = if on { w.show() } else { w.hide() }; }
+            if let Some(on) = show { let _ = if on { wake(&app, &l); w.show() } else { rest(&app, &l); w.hide() }; }
         }
     }
+}
+
+/// Milliseconds until the next look at the pointer.
+fn pace(cover: win::Cover, near: bool) -> u64 {
+    match (cover, near) { (win::Cover::Full, _) => 250, (_, true) => 25, _ => 100 }
 }
 
 #[tauri::command(async)]
@@ -255,8 +388,11 @@ fn quit(app: AppHandle) { app.exit(0) }
 
 #[tauri::command(async)]
 fn wallpaper(app: AppHandle, jpeg: String) -> Result<(), String> {
+    paint(&app, jpeg).inspect_err(|e| { let _ = app.emit_to("studio", "notice", e); })
+}
+fn paint(app: &AppHandle, jpeg: String) -> Result<(), String> {
     let b = B64.decode(jpeg).map_err(|e| e.to_string())?;
-    let d = dir(&app);
+    let d = dir(app);
     let now = win::wallpaper();
     if !d.join("original-wallpaper.txt").exists() {
         if !now.is_empty() { fs::copy(&now, d.join("original-wallpaper.img")).map_err(|e| format!("Could not back up your wallpaper, so it was left alone: {e}"))?; }
@@ -278,56 +414,104 @@ fn backdrop() -> Option<String> {
     Some(format!("data:image/jpeg;base64,{}", B64.encode(out.into_inner())))
 }
 
+fn settle(since: Duration) -> Duration { Duration::from_millis(250).saturating_sub(since).max(Duration::from_millis(60)) }
+
+/// Waits for Windows to report a change. A slow round every 3 seconds reads what has no event
+/// (processor, memory, battery) and catches anything that was missed.
 fn watch(app: AppHandle) {
+    const ROUND: Duration = Duration::from_secs(3);
     win::com_init();
-    let (mut names, mut cpu, mut n) = (win::Names::default(), win::Cpu::default(), 0u32);
-    let (mut stats, mut media, mut apps, mut wall, mut screen, mut tray) = (Default::default(), None, vec![], String::new(), None, win::tray().map(|h| h.0 as isize));
+    let (tx, rx) = mpsc::channel();
+    let t = tx.clone();
+    thread::spawn(move || win::listen(t));
+    let mut volume = win::VolumeWatch::new(tx.clone());
+    let mut player = win::MediaWatch::new(tx.clone()).ok();
+    let (mut names, mut cpu, mut screen, mut tray) = (win::Names::default(), win::Cpu::default(), None, win::tray().map(|h| h.0 as isize));
+    let (mut next, mut rounds, mut seen) = (Instant::now(), 0u32, Instant::now());
     loop {
-        let (now, cover) = win::windows_open(&mut names);
-        if now != apps { let _ = app.emit("apps", &now); apps = now; }
-        let full = cover == win::Cover::Full;
-        {
+        let mut woke = vec![];
+        if let Ok(w) = rx.recv_timeout(next.saturating_duration_since(Instant::now())) {
+            woke.push(w);
+            // One action raises a burst of events; let it settle and look once. Some programs change
+            // their title many times a second, so never look more than four times a second.
+            thread::sleep(settle(seen.elapsed()));
+            woke.extend(rx.try_iter());
+        }
+        let round = Instant::now() >= next;
+        if round { next = Instant::now() + ROUND; rounds = rounds.wrapping_add(1); }
+        let has = |w| woke.contains(&w);
+        let live: State<Mutex<Live>> = app.state();
+
+        if round || has(win::Wake::Windows) {
+            seen = Instant::now();
+            let (now, cover) = win::windows_open(&mut names);
+            let changed = { let mut l = live.lock().unwrap(); let x = l.apps != now; if x { l.apps = now.clone(); } x };
+            if changed { tell(&app, "apps", now); }
             let st: St = app.state();
             let mut c = st.lock().unwrap();
+            let mut again = false;
             if c.taskbar.is_some() {
                 let t = win::tray().map(|h| h.0 as isize);
-                if t != tray { win::hide_taskbar(); c.reserved.clear(); let _ = app.emit("relayout", ()); }
+                if t != tray { win::hide_taskbar(); c.reserved.clear(); again = true; }
                 tray = t;
                 win::keep_hidden();
             }
             // `follow` shows and hides the parts to match.
             c.cover = cover;
+            drop(c);
+            if again { tell_all(&app, "relayout", Value::Null); }
         }
-        if n % 3 == 0 && !full {
-            let s = win::stats(&mut cpu);
-            if s != stats { let _ = app.emit("stats", &s); stats = s; }
-            let m = win::media(media.as_ref());
-            if m != media { let _ = app.emit("media", &m); media = m; }
+        let full = { let st: St = app.state(); let x = st.lock().unwrap().cover == win::Cover::Full; x };
+        if (round || has(win::Wake::Volume)) && !full {
+            volume.follow_current();
+            let s = win::stats(&mut cpu, live.lock().unwrap().stats.cpu, round);
+            let changed = { let mut l = live.lock().unwrap(); let x = l.stats != s; l.stats = s.clone(); x };
+            if changed { tell(&app, "stats", s); }
+        }
+        // Players that start after Screens, or a missed event: look again now and then.
+        if player.is_none() && rounds % 10 == 0 && round { player = win::MediaWatch::new(tx.clone()).ok(); }
+        if let Some(p) = &mut player {
+            let slow = round && rounds % 5 == 1;
+            if has(win::Wake::Session) || slow { p.follow_current(); }
+            if has(win::Wake::Session) || has(win::Wake::Media) || slow {
+                let old = live.lock().unwrap().media.clone();
+                let m = p.read(old.as_ref());
+                if m != old { live.lock().unwrap().media = m.clone(); tell(&app, "media", m); }
+            }
+        }
+        if round && !full {
             let w = win::wallpaper();
-            if w != wall { wall = w; let _ = app.emit("backdrop", ()); }
+            let changed = { let mut l = live.lock().unwrap(); let x = l.wall != w; l.wall = w; x };
+            if changed { for l in PARTS { let awake = { let p: State<Mutex<Pages>> = app.state(); let x = !p.lock().unwrap().asleep.contains(l); x }; if awake && app.get_webview_window(l).is_some() { sync(&app, l); } } }
             let z = app.primary_monitor().ok().flatten().map(|m| (*m.size(), m.scale_factor().to_bits(), *m.position()));
-            if z != screen { screen = z; let _ = app.emit("relayout", ()); }
+            if z != screen { let first = screen.is_none(); screen = z; if !first { tell_all(&app, "relayout", Value::Null); } }
         }
-        if n % 20 == 0 { let _ = app.emit("apps", &apps); let _ = app.emit("stats", &stats); let _ = app.emit("media", &media); }
-        n = n.wrapping_add(1);
-        thread::sleep(Duration::from_millis(400));
     }
 }
 
-/// Prints what the Windows calls return, without changing anything except a brief taskbar hide.
+/// Writes down what the Windows calls return. Opens Notepad and hides the taskbar for a moment.
 fn selftest() {
     win::com_init();
+    let (tx, rx) = mpsc::channel();
+    let t = tx.clone();
+    thread::spawn(move || win::listen(t));
+    thread::sleep(Duration::from_millis(300));
+    while rx.try_recv().is_ok() {}
+    let _ = win::launch("notepad.exe");
+    thread::sleep(Duration::from_millis(1500));
+    let events = rx.try_iter().count();
+    win::VolumeWatch::new(tx.clone()).follow_current();
     let mut cpu = win::Cpu::default();
-    let _ = win::stats(&mut cpu);
+    let _ = win::stats(&mut cpu, 0, true);
     thread::sleep(Duration::from_millis(400));
     let state = win::taskbar_state();
     win::hide_taskbar();
     let hidden = win::visible_taskbar_rect().is_none();
     win::restore_taskbar(state);
     let (wins, cover) = win::windows_open(&mut Default::default());
-    let r = json!({ "stats": win::stats(&mut cpu), "taskbar_state": state, "hidden": hidden, "state_after": win::taskbar_state(), "windows": wins, "pins": win::taskbar_pins(),
-        "explorer_icon_bytes": win::icon_png(r"C:\Windows\explorer.exe").map(|b| b.len()), "media": win::media(None).is_some(), "wallpaper": win::wallpaper(), "cover": cover, "pointer": win::pointer() });
-    let _ = fs::write("facet-selftest.json", serde_json::to_vec_pretty(&r).unwrap());
+    let r = json!({ "events": events, "stats": win::stats(&mut cpu, 0, true), "taskbar_state": state, "hidden": hidden, "state_after": win::taskbar_state(), "windows": wins, "pins": win::taskbar_pins(),
+        "explorer_icon_bytes": win::icon_png(r"C:\Windows\explorer.exe").map(|b| b.len()), "media": win::MediaWatch::new(tx).ok().and_then(|m| m.read(None)).is_some(), "wallpaper": win::wallpaper(), "cover": cover, "pointer": win::pointer() });
+    let _ = fs::write("screens-selftest.json", serde_json::to_vec_pretty(&r).unwrap());
 }
 
 fn main() {
@@ -337,39 +521,48 @@ fn main() {
         Some("--selftest") => return selftest(),
         _ => {}
     }
+    if win::old_app_running() {
+        return win::message("Facet, the earlier version of Screens, is still running. Quit it from its icon near the clock, then open Screens again. If your taskbar is hidden, press Ctrl+Alt+T first.");
+    }
     let quiet = a.iter().any(|x| x == "--quiet");
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| open_studio(app)))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(Mutex::new(Changed::default()))
-        .invoke_handler(tauri::generate_handler![load, save, place, hits, command, icon, focus, minimize, close, launch, start_menu, media, volume, studio, orbit, quit, wallpaper, backdrop])
+        .manage(Mutex::new(Pages::default()))
+        .manage(Mutex::new(Live::default()))
+        .invoke_handler(tauri::generate_handler![load, ready, save, place, hits, command, icon, focus, minimize, close, launch, start_menu, media, volume, studio, orbit, quit, wallpaper, backdrop])
         .on_window_event(|w, e| match e {
-            WindowEvent::CloseRequested { api, .. } => { api.prevent_close(); let _ = w.hide(); }
-            WindowEvent::Focused(false) if w.label() == "orbit" => { let _ = w.hide(); }
+            // Closing the style window really closes it, which gives its memory back.
+            WindowEvent::CloseRequested { api, .. } if w.label() != "studio" => { api.prevent_close(); let _ = w.hide(); }
+            WindowEvent::Focused(false) if w.label() == "orbit" => { let _ = w.hide(); rest(w.app_handle(), "orbit"); }
             _ => {}
         })
         .setup(move |app| {
             let h = app.handle().clone();
+            let d = dir(&h);
+            if bring_settings(&d.with_file_name("app.facet.desktop"), &d) && read_config(&h)["autostart"] == true { win::autostart(true); }
             for l in ["bar", "dock"] { if let Some(w) = app.get_webview_window(l) { win::never_activate(hwnd(&w)); } }
             let item = |id: &str, t: &str| MenuItem::with_id(app, id, t, true, None::<&str>);
-            let menu = Menu::with_items(app, &[&item("studio", "Choose a style")?, &item("next", "Next style")?, &item("taskbar", "Windows taskbar on or off")?, &item("facet", "Facet bar and dock on or off")?, &item("quit", "Quit and restore Windows")?])?;
-            let mut t = TrayIconBuilder::new().menu(&menu).tooltip("Facet").on_menu_event(|app, e| act(app, e.id().as_ref()));
+            let menu = Menu::with_items(app, &[&item("studio", "Choose a style")?, &item("next", "Next style")?, &item("taskbar", "Windows taskbar on or off")?, &item("parts", "Bar and dock on or off")?, &item("quit", "Quit and restore Windows")?])?;
+            let mut t = TrayIconBuilder::new().menu(&menu).tooltip("Screens").on_menu_event(|app, e| act(app, e.id().as_ref()));
             if let Some(i) = app.default_window_icon() { t = t.icon(i.clone()); }
             t.build(app)?;
-            for (keys, what) in [("ctrl+alt+s", "studio"), ("ctrl+alt+right", "next"), ("ctrl+alt+left", "prev"), ("ctrl+alt+space", "orbit"), ("ctrl+alt+t", "taskbar"), ("ctrl+alt+b", "facet")] {
+            for (keys, what) in [("ctrl+alt+s", "studio"), ("ctrl+alt+right", "next"), ("ctrl+alt+left", "prev"), ("ctrl+alt+space", "orbit"), ("ctrl+alt+t", "taskbar"), ("ctrl+alt+b", "parts")] {
                 // Another program may already own a shortcut; the rest still work.
                 let _ = app.global_shortcut().on_shortcut(keys, move |app, _, e| if e.state() == ShortcutState::Pressed { act(app, what) });
             }
             let c = read_config(&h);
             taskbar(&h, c["hideTaskbar"].as_bool().unwrap_or(false));
             if c.is_null() || !quiet { open_studio(&h); }
+            preload(&h, &c);
             let h2 = h.clone();
             thread::spawn(move || follow(h2));
             thread::spawn(move || watch(h));
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("Facet could not start");
+        .expect("Screens could not start");
     app.run(|app, e| if let RunEvent::Exit = e { undo_everything(app) });
 }
 fn act(app: &AppHandle, what: &str) {
@@ -379,9 +572,9 @@ fn act(app: &AppHandle, what: &str) {
         "quit" => app.exit(0),
         // Done here and not in a page, so that this way back always works.
         "taskbar" => flip(app, "hideTaskbar"),
-        "facet" => flip(app, "off"),
-        // The studio page owns the list of presets, so it does the switching.
-        _ => { let _ = app.emit_to("studio", "do", what); }
+        "parts" => flip(app, "off"),
+        // The pages own the list of presets, and the bar is the one that always exists.
+        _ => { wake(app, "bar"); rest(app, "bar"); let _ = app.emit_to("bar", "do", what); }
     }
 }
 fn flip(app: &AppHandle, key: &str) {
@@ -407,6 +600,31 @@ mod tests {
         let p = part();
         assert!(p.at_edge(800, 0));
         assert!(!p.at_edge(100, 0) && !p.at_edge(800, 20));
+    }
+    #[test]
+    fn looks_often_only_when_the_pointer_is_close() {
+        let p = part();
+        assert!(p.near(800, 200) && !p.near(800, 900) && !p.near(100, 0));
+        assert_eq!((pace(None, true), pace(None, false), pace(Full, true)), (25, 100, 250));
+    }
+    #[test]
+    fn chatty_programs_are_throttled() {
+        let ms = Duration::from_millis;
+        assert_eq!((settle(ms(5000)), settle(ms(100)), settle(ms(0))), (ms(60), ms(150), ms(250)));
+    }
+    #[test]
+    fn settings_move_over_once() {
+        let t = std::env::temp_dir().join(format!("screens-test-{}", std::process::id()));
+        let (old, new) = (t.join("old"), t.join("new"));
+        fs::create_dir_all(&old).unwrap();
+        fs::create_dir_all(&new).unwrap();
+        assert!(!bring_settings(&old, &new));
+        fs::write(old.join("config.json"), "{\"saved\":[1]}").unwrap();
+        assert!(bring_settings(&old, &new));
+        assert_eq!(fs::read_to_string(new.join("config.json")).unwrap(), "{\"saved\":[1]}");
+        fs::write(new.join("config.json"), "{}").unwrap();
+        assert!(!bring_settings(&old, &new) && fs::read_to_string(new.join("config.json")).unwrap() == "{}");
+        let _ = fs::remove_dir_all(t);
     }
     #[test]
     fn steps_aside() {

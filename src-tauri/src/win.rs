@@ -1,18 +1,20 @@
 //! Everything that talks to Windows directly.
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use serde::Serialize;
-use std::{ffi::OsStr, os::windows::ffi::OsStrExt, path::Path};
+use std::{cell::{Cell, RefCell}, ffi::OsStr, os::windows::ffi::OsStrExt, path::Path, sync::{mpsc::Sender, Mutex}};
 use windows::{
     core::*,
+    Foundation::TypedEventHandler,
     Media::Control::*,
     Storage::Streams::DataReader,
     Win32::{
         Foundation::*,
         Graphics::{Dwm::*, Gdi::*},
-        Media::Audio::{Endpoints::IAudioEndpointVolume, *},
+        Media::Audio::{Endpoints::{IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl}, *},
         Storage::{EnhancedStorage::PKEY_AppUserModel_ID, FileSystem::*},
         System::{Com::*, Power::*, Registry::*, SystemInformation::*, Threading::*},
         UI::{
+            Accessibility::*,
             Input::KeyboardAndMouse::*,
             Shell::{PropertiesSystem::*, *},
             WindowsAndMessaging::*,
@@ -82,7 +84,7 @@ pub fn visible_taskbar_rect() -> Option<RECT> {
         Some(r)
     }
 }
-/// Runs as a second, tiny process: if Facet dies for any reason, the taskbar comes back.
+/// Runs as a second, tiny process: if Screens dies for any reason, the taskbar comes back.
 pub fn watchdog(pid: u32, state: u32) {
     unsafe {
         if let Ok(p) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
@@ -350,25 +352,31 @@ impl Cpu {
         if dt == 0 { 0 } else { (100 - (di * 100 / dt).min(100)) as u32 }
     }
 }
-pub fn stats(cpu: &mut Cpu) -> Stats {
+/// Between rounds the last processor figure is kept: over a few milliseconds it would be noise.
+pub fn stats(cpu: &mut Cpu, last: u32, fresh: bool) -> Stats {
     let mut m = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
     let mut p = SYSTEM_POWER_STATUS::default();
     unsafe { let _ = GlobalMemoryStatusEx(&mut m); let _ = GetSystemPowerStatus(&mut p); }
     let v = endpoint().ok();
     Stats {
-        cpu: cpu.read(), ram: m.dwMemoryLoad,
+        cpu: if fresh { cpu.read() } else { last }, ram: m.dwMemoryLoad,
         battery: (p.BatteryLifePercent <= 100 && p.BatteryFlag & 128 == 0).then_some(p.BatteryLifePercent),
         charging: p.ACLineStatus == 1,
         volume: v.as_ref().and_then(|v| unsafe { v.GetMasterVolumeLevelScalar() }.ok()).map(|x| (x * 100.).round() as u32),
         muted: v.and_then(|v| unsafe { v.GetMute() }.ok()).is_some_and(|b| b.as_bool()),
     }
 }
-fn endpoint() -> Result<IAudioEndpointVolume> {
+fn output() -> Result<(String, IAudioEndpointVolume)> {
     unsafe {
         let e: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-        e.GetDefaultAudioEndpoint(eRender, eMultimedia)?.Activate(CLSCTX_ALL, None)
+        let d = e.GetDefaultAudioEndpoint(eRender, eMultimedia)?;
+        let id = d.GetId()?;
+        let name = id.to_string().unwrap_or_default();
+        CoTaskMemFree(Some(id.0 as _));
+        Ok((name, d.Activate(CLSCTX_ALL, None)?))
     }
 }
+fn endpoint() -> Result<IAudioEndpointVolume> { output().map(|o| o.1) }
 pub fn set_volume(v: u32) {
     if let Ok(e) = endpoint() {
         unsafe { let _ = e.SetMasterVolumeLevelScalar(v.min(100) as f32 / 100., std::ptr::null()); let _ = e.SetMute(v == 0, std::ptr::null()); }
@@ -378,21 +386,42 @@ pub fn set_volume(v: u32) {
 #[derive(Serialize, Clone, Default, PartialEq, Debug)]
 pub struct Media { pub title: String, pub artist: String, pub playing: bool, pub art: Option<String> }
 
-fn session() -> Result<GlobalSystemMediaTransportControlsSession> {
-    GlobalSystemMediaTransportControlsSessionManager::RequestAsync()?.join()?.GetCurrentSession()
-}
-/// `prev` lets us skip re-reading cover art while the same track plays.
-pub fn media(prev: Option<&Media>) -> Option<Media> {
-    let s = session().ok()?;
-    let p = s.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
-    let playing = s.GetPlaybackInfo().and_then(|i| i.PlaybackStatus()).is_ok_and(|x| x == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
-    let (title, artist) = (p.Title().ok()?.to_string(), p.Artist().map(|a| a.to_string()).unwrap_or_default());
-    if title.is_empty() { return None; }
-    let art = match prev {
-        Some(m) if m.title == title && m.artist == artist && m.art.is_some() => m.art.clone(),
-        _ => art(&p).ok(),
-    };
-    Some(Media { title, artist, playing, art })
+type Session = GlobalSystemMediaTransportControlsSession;
+type Manager = GlobalSystemMediaTransportControlsSessionManager;
+fn session() -> Result<Session> { Manager::RequestAsync()?.join()?.GetCurrentSession() }
+
+/// Follows whichever app is playing, and reports changes as they happen.
+pub struct MediaWatch { mgr: Manager, tx: Sender<Wake>, now: Option<(Session, i64, i64)> }
+impl MediaWatch {
+    pub fn new(tx: Sender<Wake>) -> Result<Self> {
+        let mgr = Manager::RequestAsync()?.join()?;
+        let t = tx.clone();
+        mgr.CurrentSessionChanged(&TypedEventHandler::new(move |_, _| { let _ = t.send(Wake::Session); Ok(()) }))?;
+        let mut w = MediaWatch { mgr, tx, now: None };
+        w.follow_current();
+        Ok(w)
+    }
+    pub fn follow_current(&mut self) {
+        if let Some((s, a, b)) = self.now.take() { let _ = s.RemoveMediaPropertiesChanged(a); let _ = s.RemovePlaybackInfoChanged(b); }
+        let Ok(s) = self.mgr.GetCurrentSession() else { return };
+        let (t, u) = (self.tx.clone(), self.tx.clone());
+        let a = s.MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| { let _ = t.send(Wake::Media); Ok(()) }));
+        let b = s.PlaybackInfoChanged(&TypedEventHandler::new(move |_, _| { let _ = u.send(Wake::Media); Ok(()) }));
+        if let (Ok(a), Ok(b)) = (a, b) { self.now = Some((s, a, b)); }
+    }
+    /// `prev` lets us skip re-reading cover art while the same track plays.
+    pub fn read(&self, prev: Option<&Media>) -> Option<Media> {
+        let s = &self.now.as_ref()?.0;
+        let p = s.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
+        let playing = s.GetPlaybackInfo().and_then(|i| i.PlaybackStatus()).is_ok_and(|x| x == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
+        let (title, artist) = (p.Title().ok()?.to_string(), p.Artist().map(|a| a.to_string()).unwrap_or_default());
+        if title.is_empty() { return None; }
+        let art = match prev {
+            Some(m) if m.title == title && m.artist == artist && m.art.is_some() => m.art.clone(),
+            _ => art(&p).ok(),
+        };
+        Some(Media { title, artist, playing, art })
+    }
 }
 fn art(p: &GlobalSystemMediaTransportControlsSessionMediaProperties) -> Result<String> {
     let s = p.Thumbnail()?.OpenReadAsync()?.join()?;
@@ -410,6 +439,69 @@ pub fn media_do(what: &str) {
     }
 }
 
+// ---------- being told, instead of asking ----------
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Wake { Windows, Media, Session, Volume }
+
+thread_local! {
+    static TELL: RefCell<Option<Sender<Wake>>> = const { RefCell::new(None) };
+    static MOVES: Cell<HWINEVENTHOOK> = const { Cell::new(HWINEVENTHOOK(std::ptr::null_mut())) };
+}
+unsafe extern "system" fn window_event(_: HWINEVENTHOOK, event: u32, h: HWND, object: i32, child: i32, _: u32, _: u32) {
+    // Menus, carets and controls raise these too; only whole windows matter.
+    if object != OBJID_WINDOW.0 || child != 0 || h.is_invalid() { return; }
+    if event != EVENT_OBJECT_DESTROY && GetAncestor(h, GA_ROOT) != h { return; }
+    if event == EVENT_SYSTEM_FOREGROUND { follow_moves(h); }
+    TELL.with_borrow(|t| if let Some(t) = t { let _ = t.send(Wake::Windows); });
+}
+fn hook(from: u32, to: u32, thread: u32) -> HWINEVENTHOOK {
+    unsafe { SetWinEventHook(from, to, None, Some(window_event), 0, thread, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS) }
+}
+/// Moves and resizes are far too chatty to follow for every program, so follow only the one in front.
+/// That is enough to notice it being maximized or going fullscreen.
+fn follow_moves(front: HWND) {
+    let old = MOVES.replace(HWINEVENTHOOK::default());
+    unsafe {
+        if !old.is_invalid() { let _ = UnhookWinEvent(old); }
+        let t = GetWindowThreadProcessId(front, None);
+        if t != 0 { MOVES.set(hook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, t)); }
+    }
+}
+/// Runs a message loop for ever; Windows delivers window events to it. Returns only if hooks are refused.
+pub fn listen(tx: Sender<Wake>) {
+    TELL.set(Some(tx));
+    let hooks = [(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND), (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND), (EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE), (EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE), (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED)].map(|(a, b)| hook(a, b, 0));
+    if hooks.iter().all(|h| h.is_invalid()) { return; }
+    unsafe {
+        follow_moves(GetForegroundWindow());
+        let mut m = MSG::default();
+        while GetMessageW(&mut m, None, 0, 0).as_bool() { DispatchMessageW(&m); }
+    }
+}
+
+#[implement(IAudioEndpointVolumeCallback)]
+struct OnVolume(Mutex<Sender<Wake>>);
+impl IAudioEndpointVolumeCallback_Impl for OnVolume_Impl {
+    fn OnNotify(&self, _: *mut AUDIO_VOLUME_NOTIFICATION_DATA) -> Result<()> {
+        if let Ok(t) = self.0.lock() { let _ = t.send(Wake::Volume); }
+        Ok(())
+    }
+}
+/// Hears about volume changes on the current output, and moves along when headphones are plugged in.
+pub struct VolumeWatch { tx: Sender<Wake>, on: Option<(String, IAudioEndpointVolume, IAudioEndpointVolumeCallback)> }
+impl VolumeWatch {
+    pub fn new(tx: Sender<Wake>) -> Self { VolumeWatch { tx, on: None } }
+    pub fn follow_current(&mut self) {
+        let Ok((id, v)) = output() else { self.drop_old(); return };
+        if self.on.as_ref().is_some_and(|o| o.0 == id) { return; }
+        self.drop_old();
+        let cb: IAudioEndpointVolumeCallback = OnVolume(Mutex::new(self.tx.clone())).into();
+        if unsafe { v.RegisterControlChangeNotify(&cb) }.is_ok() { self.on = Some((id, v, cb)); }
+    }
+    fn drop_old(&mut self) { if let Some((_, v, cb)) = self.on.take() { unsafe { let _ = v.UnregisterControlChangeNotify(&cb); } } }
+}
+
 // ---------- wallpaper and start-up ----------
 
 pub fn wallpaper() -> String {
@@ -421,15 +513,22 @@ pub fn set_wallpaper(path: &str) {
     let mut p = wide(path);
     unsafe { let _ = SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, Some(p.as_mut_ptr() as _), SPIF_UPDATEINIFILE | SPIF_SENDCHANGE); }
 }
+pub fn old_app_running() -> bool { unsafe { FindWindowW(None, w!("Facet bar")).is_ok_and(|h| !h.is_invalid()) } }
+pub fn message(text: &str) {
+    let t = wide(text);
+    unsafe { MessageBoxW(None, PCWSTR(t.as_ptr()), w!("Screens"), MB_OK | MB_ICONINFORMATION); }
+}
 pub fn autostart(on: bool) {
     const KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
     unsafe {
+        // The name used up to 0.2.
+        let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, KEY, w!("Facet"));
         if on {
             let Ok(exe) = std::env::current_exe() else { return };
             let v = wide(format!("\"{}\" --quiet", exe.display()));
-            let _ = RegSetKeyValueW(HKEY_CURRENT_USER, KEY, w!("Facet"), REG_SZ.0, Some(v.as_ptr() as _), (v.len() * 2) as u32);
+            let _ = RegSetKeyValueW(HKEY_CURRENT_USER, KEY, w!("Screens"), REG_SZ.0, Some(v.as_ptr() as _), (v.len() * 2) as u32);
         } else {
-            let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, KEY, w!("Facet"));
+            let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, KEY, w!("Screens"));
         }
     }
 }

@@ -1,1 +1,1 @@
-{ "identifier": "main", "description": "Everything Facet's own windows may do", "windows": ["bar", "dock", "orbit", "studio"], "permissions": ["core:default", "core:menu:default"] }
+{ "identifier": "main", "description": "Everything Screens's own windows may do", "windows": ["bar", "dock", "orbit", "studio"], "permissions": ["core:default", "core:menu:default"] }
