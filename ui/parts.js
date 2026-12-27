@@ -12,7 +12,7 @@ function items(st) {
 const appIcon = (a, st) => { const u = st.icons[a.target] || st.icons[a.key]; return a.g ? glyph(a.g) : u ? `<img src="${u}" alt="" draggable="false"><em style="--m:url(${u})"></em>` : glyph('app'); };
 const appBtn = (a, st, label) => `<button class="app ${a.wins.length ? 'on' : ''} ${a.wins.some(w => w.focused) ? 'now' : ''}" data-app="${esc(a.key)}" title="${esc(a.wins.length ? a.wins.map(w => w.title).join('\n') : a.name)}" aria-label="${esc(a.name)}"><i>${appIcon(a, st)}</i>${label ? `<span>${esc(a.name)}</span>` : ''}</button>`;
 const EQ = [45, 80, 60, 95, 50, 72, 35];
-const time = c => { const d = new Date(), h = d.getHours(); return [c.h24 ? String(h).padStart(2, '0') : String(h % 12 || 12), String(d.getMinutes()).padStart(2, '0')]; };
+const time = c => { const d = c.at || new Date(), h = d.getHours(); return [c.h24 ? String(h).padStart(2, '0') : String(h % 12 || 12), String(d.getMinutes()).padStart(2, '0')]; };
 
 const SLOTS = {
   apps: s => items(s).map(a => appBtn(a, s)).join(''),

@@ -1,4 +1,4 @@
-SCREENS 0.3: switchable desktop styles for Windows 11
+SCREENS 0.4: switchable desktop styles for Windows 11
 
 START
 1. Unzip the whole folder. Keep screens.exe and WebView2Loader.dll together.
@@ -17,6 +17,9 @@ When a window is maximized, Screens steps aside. Rest the pointer on the screen 
 Right-click an empty part of the bar or dock for a quick menu.
 
 Right-click an app icon to pin, unpin or close it. Shift-click opens a new window.
+
+LIVING WALLPAPERS
+Turn on "Living wallpaper" in the style window. Each style has its own scene with a clock in it, and you can pick any of the 16 scenes for any style. They play behind your desktop icons, stop while a window is maximized or a game is running, and slow down on battery. Turning them off or quitting shows your own wallpaper again.
 
 STOP OR REMOVE
 Right-click the Screens tray icon and choose "Quit and restore Windows" (or use the button at the bottom of the style window). To remove it, turn off "Start with Windows", quit, then delete this folder and %APPDATA%\app.screens.desktop.

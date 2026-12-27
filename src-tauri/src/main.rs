@@ -21,6 +21,8 @@ struct Changed {
     parts: HashMap<String, Part>,
     cover: win::Cover,
     keep_clear: bool,
+    /// Name and small picture of the living wallpaper that is showing.
+    still: Option<(String, Vec<u8>)>,
 }
 /// The bar or the dock. Its window keeps one size; `hits` are the solid pieces, and the rest lets clicks through.
 #[derive(Default, Clone)]
@@ -132,6 +134,7 @@ fn open(app: &AppHandle, label: &'static str) {
 /// A page has loaded and is listening.
 #[tauri::command]
 fn ready(app: AppHandle, w: WebviewWindow) {
+    if w.label() == "wall" { return hang(&app, &w); }
     sync(&app, w.label());
     if w.label() == "orbit" {
         let wanted = { let p: State<Mutex<Pages>> = app.state(); let x = std::mem::take(&mut p.lock().unwrap().orbit_wanted); x };
@@ -174,6 +177,59 @@ fn taskbar(app: &AppHandle, hide: bool) {
         _ => {}
     }
 }
+// ---------- the living wallpaper ----------
+
+/// Play only while the desktop can be seen, and more slowly on battery.
+fn run_state(app: &AppHandle) -> Value {
+    let st: St = app.state();
+    let on = st.lock().unwrap().cover == win::Cover::None;
+    let live: State<Mutex<Live>> = app.state();
+    let eco = { let l = live.lock().unwrap(); l.stats.battery.is_some() && !l.stats.charging };
+    json!({ "on": on, "eco": eco })
+}
+/// Open or close the wallpaper window to match the settings.
+fn living(app: &AppHandle, on: bool) {
+    match (on, app.get_webview_window("wall")) {
+        (true, None) => open(app, "wall"),
+        (false, Some(w)) => {
+            let _ = w.destroy();
+            { let st: St = app.state(); st.lock().unwrap().still = None; }
+            win::redraw_desktop();
+            picture(app);
+        }
+        _ => {}
+    }
+}
+/// The page has drawn its first frame: move its window behind the desktop icons and show it.
+fn hang(app: &AppHandle, w: &WebviewWindow) {
+    if !win::behind_icons(hwnd(w), win::screen_rect()) {
+        let _ = w.destroy();
+        let mut c = read_config(app);
+        c["live"] = json!(false);
+        let _ = save(app.clone(), c);
+        let _ = app.emit_to("studio", "notice", "Windows did not let Screens draw behind the desktop icons, so the living wallpaper was turned off.");
+        return;
+    }
+    set_running(w, true);
+    let _ = app.emit_to("wall", "run", run_state(app));
+}
+#[tauri::command]
+fn still(app: AppHandle, st: St, name: String, jpeg: String) -> Result<(), String> {
+    let b = B64.decode(jpeg).map_err(|e| e.to_string())?;
+    st.lock().unwrap().still = Some((name, b));
+    picture(&app);
+    Ok(())
+}
+/// The picture behind everything, by name. Tells the pages when it changes, because frosted panels show it.
+fn picture(app: &AppHandle) {
+    let now = { let st: St = app.state(); let x = st.lock().unwrap().still.as_ref().map(|s| format!("living:{}", s.0)); x }.unwrap_or_else(win::wallpaper);
+    let changed = { let live: State<Mutex<Live>> = app.state(); let mut l = live.lock().unwrap(); let x = l.wall != now; l.wall = now; x };
+    if !changed { return; }
+    for l in PARTS {
+        let awake = { let p: State<Mutex<Pages>> = app.state(); let x = !p.lock().unwrap().asleep.contains(l); x };
+        if awake && app.get_webview_window(l).is_some() { sync(app, l); }
+    }
+}
 fn restore_wallpaper(app: &AppHandle) {
     let f = dir(app).join("original-wallpaper.txt");
     if let Ok(p) = fs::read_to_string(&f) {
@@ -185,6 +241,7 @@ fn restore_wallpaper(app: &AppHandle) {
     }
 }
 fn undo_everything(app: &AppHandle) {
+    living(app, false);
     taskbar(app, false);
     restore_wallpaper(app);
     let st: St = app.state();
@@ -242,6 +299,7 @@ fn apply(app: &AppHandle, old: &Value, new: &Value) {
     taskbar(app, on(new, "hideTaskbar"));
     if on(old, "autostart") != on(new, "autostart") { win::autostart(on(new, "autostart")); }
     if on(old, "wallpaper") && !on(new, "wallpaper") { restore_wallpaper(app); }
+    living(app, on(new, "live"));
     preload(app, new);
 }
 /// With the Orbit layout the app ring is the main way to open things, so have it ready.
@@ -406,8 +464,9 @@ fn paint(app: &AppHandle, jpeg: String) -> Result<(), String> {
 }
 /// A small blurred copy of the wallpaper: the backdrop for frosted panels.
 #[tauri::command(async)]
-fn backdrop() -> Option<String> {
-    let b = fs::read(win::wallpaper()).ok()?;
+fn backdrop(app: AppHandle) -> Option<String> {
+    let living = { let st: St = app.state(); let x = st.lock().unwrap().still.as_ref().map(|s| s.1.clone()); x };
+    let b = match living { Some(b) => b, None => fs::read(win::wallpaper()).ok()? };
     let img = image::load_from_memory(&b).ok()?.thumbnail(240, 240).blur(5.);
     let mut out = std::io::Cursor::new(vec![]);
     img.to_rgb8().write_to(&mut out, image::ImageFormat::Jpeg).ok()?;
@@ -416,6 +475,10 @@ fn backdrop() -> Option<String> {
 
 fn settle(since: Duration) -> Duration { Duration::from_millis(250).saturating_sub(since).max(Duration::from_millis(60)) }
 
+fn rehang(app: &AppHandle, w: WebviewWindow) {
+    let a = app.clone();
+    let _ = app.run_on_main_thread(move || hang(&a, &w));
+}
 /// Waits for Windows to report a change. A slow round every 3 seconds reads what has no event
 /// (processor, memory, battery) and catches anything that was missed.
 fn watch(app: AppHandle) {
@@ -427,6 +490,7 @@ fn watch(app: AppHandle) {
     let mut volume = win::VolumeWatch::new(tx.clone());
     let mut player = win::MediaWatch::new(tx.clone()).ok();
     let (mut names, mut cpu, mut screen, mut tray) = (win::Names::default(), win::Cpu::default(), None, win::tray().map(|h| h.0 as isize));
+    let mut play = Value::Null;
     let (mut next, mut rounds, mut seen) = (Instant::now(), 0u32, Instant::now());
     loop {
         let mut woke = vec![];
@@ -480,12 +544,20 @@ fn watch(app: AppHandle) {
             }
         }
         if round && !full {
-            let w = win::wallpaper();
-            let changed = { let mut l = live.lock().unwrap(); let x = l.wall != w; l.wall = w; x };
-            if changed { for l in PARTS { let awake = { let p: State<Mutex<Pages>> = app.state(); let x = !p.lock().unwrap().asleep.contains(l); x }; if awake && app.get_webview_window(l).is_some() { sync(&app, l); } } }
+            picture(&app);
             let z = app.primary_monitor().ok().flatten().map(|m| (*m.size(), m.scale_factor().to_bits(), *m.position()));
-            if z != screen { let first = screen.is_none(); screen = z; if !first { tell_all(&app, "relayout", Value::Null); } }
+            if z != screen { let first = screen.is_none(); screen = z; if !first { tell_all(&app, "relayout", Value::Null); if let Some(w) = app.get_webview_window("wall") { rehang(&app, w); } } }
+            // Explorer takes the wallpaper window with it when it restarts.
+            if rounds > 3 && read_config(&app)["live"] == true {
+                match app.get_webview_window("wall") {
+                    Some(w) if win::shown(hwnd(&w)) && !win::on_desktop(hwnd(&w)) => rehang(&app, w),
+                    Some(_) => {}
+                    None => open(&app, "wall"),
+                }
+            }
         }
+        let p = run_state(&app);
+        if p != play { play = p.clone(); if app.get_webview_window("wall").is_some() { let _ = app.emit_to("wall", "run", p); } }
     }
 }
 
@@ -509,7 +581,7 @@ fn selftest() {
     let hidden = win::visible_taskbar_rect().is_none();
     win::restore_taskbar(state);
     let (wins, cover) = win::windows_open(&mut Default::default());
-    let r = json!({ "events": events, "stats": win::stats(&mut cpu, 0, true), "taskbar_state": state, "hidden": hidden, "state_after": win::taskbar_state(), "windows": wins, "pins": win::taskbar_pins(),
+    let r = json!({ "desktop": win::desktop_test(), "events": events, "stats": win::stats(&mut cpu, 0, true), "taskbar_state": state, "hidden": hidden, "state_after": win::taskbar_state(), "windows": wins, "pins": win::taskbar_pins(),
         "explorer_icon_bytes": win::icon_png(r"C:\Windows\explorer.exe").map(|b| b.len()), "media": win::MediaWatch::new(tx).ok().and_then(|m| m.read(None)).is_some(), "wallpaper": win::wallpaper(), "cover": cover, "pointer": win::pointer() });
     let _ = fs::write("screens-selftest.json", serde_json::to_vec_pretty(&r).unwrap());
 }
@@ -531,7 +603,7 @@ fn main() {
         .manage(Mutex::new(Changed::default()))
         .manage(Mutex::new(Pages::default()))
         .manage(Mutex::new(Live::default()))
-        .invoke_handler(tauri::generate_handler![load, ready, save, place, hits, command, icon, focus, minimize, close, launch, start_menu, media, volume, studio, orbit, quit, wallpaper, backdrop])
+        .invoke_handler(tauri::generate_handler![load, ready, save, place, hits, command, icon, focus, minimize, close, launch, start_menu, media, volume, studio, orbit, quit, wallpaper, still, backdrop])
         .on_window_event(|w, e| match e {
             // Closing the style window really closes it, which gives its memory back.
             WindowEvent::CloseRequested { api, .. } if w.label() != "studio" => { api.prevent_close(); let _ = w.hide(); }
@@ -555,6 +627,7 @@ fn main() {
             let c = read_config(&h);
             taskbar(&h, c["hideTaskbar"].as_bool().unwrap_or(false));
             if c.is_null() || !quiet { open_studio(&h); }
+            living(&h, c["live"] == true);
             preload(&h, &c);
             let h2 = h.clone();
             thread::spawn(move || follow(h2));

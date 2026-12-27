@@ -1,6 +1,7 @@
 //! Everything that talks to Windows directly.
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use serde::Serialize;
+use serde_json::{json, Value};
 use std::{cell::{Cell, RefCell}, ffi::OsStr, os::windows::ffi::OsStrExt, path::Path, sync::{mpsc::Sender, Mutex}};
 use windows::{
     core::*,
@@ -127,6 +128,80 @@ pub fn never_activate(hwnd: HWND) {
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, s | (WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0) as isize);
     }
 }
+
+// ---------- behind the desktop icons ----------
+
+fn child(parent: Option<HWND>, after: Option<HWND>, class: PCWSTR) -> Option<HWND> {
+    unsafe { FindWindowExW(parent, after, class, None).ok().filter(|h| !h.is_invalid()) }
+}
+/// Where a wallpaper window goes. Windows 11 24H2 keeps the icons and the picture inside Progman, and our
+/// window slots in between. Older versions have a separate window for the picture, and ours goes inside it.
+pub enum Desk { Between { progman: HWND, icons: HWND }, Inside(HWND) }
+pub fn desk() -> Option<Desk> {
+    unsafe {
+        let progman = FindWindowW(w!("Progman"), None).ok().filter(|h| !h.is_invalid())?;
+        // Asks Explorer to draw the wallpaper apart from the icons. It does nothing the second time.
+        SendMessageTimeoutW(progman, 0x052C, WPARAM(0xD), LPARAM(1), SMTO_NORMAL, 1000, None);
+        if GetWindowLongPtrW(progman, GWL_EXSTYLE) as u32 & WS_EX_NOREDIRECTIONBITMAP.0 != 0 {
+            if let Some(icons) = child(Some(progman), None, w!("SHELLDLL_DefView")) { return Some(Desk::Between { progman, icons }); }
+        }
+        let mut top = None;
+        while let Some(h) = child(None, top, w!("WorkerW")) {
+            if child(Some(h), None, w!("SHELLDLL_DefView")).is_some() { return child(None, Some(h), w!("WorkerW")).map(Desk::Inside); }
+            top = Some(h);
+        }
+        None
+    }
+}
+/// Put a window behind the desktop icons, covering `r` (screen pixels).
+pub fn behind_icons(hwnd: HWND, r: RECT) -> bool {
+    let Some(d) = desk() else { return false };
+    let (parent, below) = match d { Desk::Between { progman, icons } => (progman, icons), Desk::Inside(w) => (w, HWND_TOP) };
+    unsafe {
+        let s = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        SetWindowLongPtrW(hwnd, GWL_STYLE, ((s & !WS_POPUP.0) | WS_CHILD.0) as isize);
+        let x = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ((x & !WS_EX_APPWINDOW.0) | WS_EX_LAYERED.0 | WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0) as isize);
+        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
+        if GetParent(hwnd).ok() != Some(parent) && SetParent(hwnd, Some(parent)).is_err() { return false; }
+        let mut p = [POINT { x: r.left, y: r.top }];
+        MapWindowPoints(None, Some(parent), &mut p);
+        let ok = SetWindowPos(hwnd, Some(below), p[0].x, p[0].y, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW).is_ok();
+        // Explorer's own picture has to stay underneath ours.
+        if let Desk::Between { progman, .. } = d {
+            if let Some(w) = child(Some(progman), None, w!("WorkerW")) { let _ = SetWindowPos(w, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
+        }
+        ok
+    }
+}
+/// Explorer makes a new desktop when it restarts or changes its layout; ours has to follow it.
+pub fn on_desktop(hwnd: HWND) -> bool {
+    unsafe {
+        let Ok(p) = GetParent(hwnd) else { return false };
+        let mut c = [0u16; 32];
+        GetClassNameW(p, &mut c);
+        IsWindow(Some(p)).as_bool() && matches!(from_wide(&c).as_str(), "Progman" | "WorkerW")
+    }
+}
+/// Older Windows keeps the last frame of a removed wallpaper window on screen until it is told to redraw.
+pub fn redraw_desktop() {
+    if let Some(Desk::Inside(_)) = desk() { unsafe { let _ = SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, None, SPIF_UPDATEINIFILE); } }
+}
+/// For the self-test: does a plain window end up on the desktop?
+pub fn desktop_test() -> Value {
+    unsafe {
+        let Ok(h) = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), None, WS_POPUP, 0, 0, 50, 50, None, None, None, None) else { return Value::Null };
+        let hung = behind_icons(h, screen_rect());
+        let mut r = RECT::default();
+        let _ = GetWindowRect(h, &mut r);
+        let s = screen_rect();
+        let v = json!({ "between_icons_and_picture": matches!(desk(), Some(Desk::Between { .. })), "hung": hung, "on_desktop": on_desktop(h), "visible": shown(h), "covers_screen": r == s });
+        let _ = DestroyWindow(h);
+        v
+    }
+}
+pub fn shown(hwnd: HWND) -> bool { unsafe { IsWindowVisible(hwnd).as_bool() } }
+pub fn screen_rect() -> RECT { primary_rect() }
 
 // ---------- open windows ----------
 
@@ -538,6 +613,39 @@ mod tests {
     use super::*;
     const S: RECT = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
     fn c(l: i32, t: i32, r: i32, b: i32, zoomed: bool, top: bool) -> Cover { covering(RECT { left: l, top: t, right: r, bottom: b }, S, zoomed, top) }
+    /// Builds a pretend Explorer desktop, in the new and the old arrangement, and hangs a window in each.
+    #[test]
+    fn hangs_behind_the_icons() {
+        unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT { DefWindowProcW(h, m, w, l) }
+        unsafe {
+            for c in [w!("Progman"), w!("WorkerW"), w!("SHELLDLL_DefView")] { RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), lpszClassName: c, ..Default::default() }); }
+            let make = |c, ex, style, parent| CreateWindowExW(ex, c, None, style, 0, 0, 400, 300, parent, None, None, None).unwrap();
+            let none = WINDOW_EX_STYLE(0);
+            let r = RECT { left: 0, top: 0, right: 200, bottom: 150 };
+
+            let progman = make(w!("Progman"), WS_EX_NOREDIRECTIONBITMAP, WS_POPUP | WS_VISIBLE, None);
+            let icons = make(w!("SHELLDLL_DefView"), none, WS_CHILD | WS_VISIBLE, Some(progman));
+            let picture = make(w!("WorkerW"), none, WS_CHILD | WS_VISIBLE, Some(progman));
+            let ours = make(w!("STATIC"), none, WS_POPUP, None);
+            assert!(behind_icons(ours, r) && on_desktop(ours) && shown(ours));
+            let order = |h| GetWindow(h, GW_HWNDNEXT).unwrap_or_default();
+            assert_eq!((GetWindow(progman, GW_CHILD).unwrap(), order(icons), order(ours)), (icons, ours, picture));
+            // Doing it again, as after a change of screen size, keeps the order.
+            assert!(behind_icons(ours, r));
+            assert_eq!((order(icons), order(ours)), (ours, picture));
+            let _ = DestroyWindow(progman);
+            assert!(!on_desktop(ours));
+
+            let progman = make(w!("Progman"), none, WS_POPUP | WS_VISIBLE, None);
+            let picture = make(w!("WorkerW"), none, WS_POPUP | WS_VISIBLE, None);
+            let top = make(w!("WorkerW"), none, WS_POPUP | WS_VISIBLE, None);
+            make(w!("SHELLDLL_DefView"), none, WS_CHILD | WS_VISIBLE, Some(top));
+            let ours = make(w!("STATIC"), none, WS_POPUP, None);
+            assert!(behind_icons(ours, r) && on_desktop(ours));
+            assert_eq!(GetParent(ours).unwrap(), picture);
+            for h in [picture, top, progman] { let _ = DestroyWindow(h); }
+        }
+    }
     #[test]
     fn cover() {
         assert_eq!(c(100, 100, 900, 700, false, true), Cover::None);

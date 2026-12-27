@@ -1,6 +1,6 @@
 # Screens
 
-Switchable desktop styles for Windows: 7 layouts and 15 skins that sit over the standard taskbar. Up to 0.2 the app was called Facet.
+Switchable desktop styles for Windows: 7 layouts and 15 skins that sit over the standard taskbar, and 16 living wallpapers with a clock in the scene. Up to 0.2 the app was called Facet.
 
 ## Building
 Tauri 2 app. `ui/` is plain HTML, CSS and JavaScript; `src-tauri/` is Rust.

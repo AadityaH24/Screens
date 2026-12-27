@@ -14,7 +14,7 @@ async function set(patch) {
   else { try { localStorage.setItem('screens', JSON.stringify(cfg)); } catch {} }
   show();
 }
-const use = p => set({ accent: null, round: 1, ...p });
+const use = p => set({ accent: null, round: 1, scene: null, ...p });
 const step = d => { const v = all(), i = v.findIndex(p => p.name == cfg.name); use(v[(i + d + v.length) % v.length]); };
 
 // ---------- what buttons in the bar, dock and island do ----------
@@ -115,25 +115,51 @@ async function icons() {
   if (got) refresh();
 }
 
+// ---------- the living wallpaper: one window behind the desktop icons ----------
+async function wallPage() {
+  document.body.className = 'wall'; const cv = document.createElement('canvas'); root.replaceWith(cv);
+  const me = T.webviewWindow.getCurrentWebviewWindow(), pl = new LIVE.Player(cv); let run = { on: true, eco: false }, shown;
+  if (!pl.ok) { T.event.emit('notice', 'This PC’s graphics driver can’t show living wallpapers, so they were turned off.'); return quiet(call('save', { config: { ...cfg, live: false } })); }
+  const go = () => { pl.fps = run.eco ? 15 : 30; pl.play(run.on); };
+  show = async () => {
+    const k = sceneOf(cfg); LIVE.h24 = cfg.h24; pl.clock = cfg.clock; pl.size = cfg.clockSize;
+    if (k == shown) { if (!run.on) pl.draw(); return; }
+    const first = !shown; shown = k; if (!first) { cv.classList.add('out'); await new Promise(r => setTimeout(r, 450)); if (shown != k) return; }
+    pl.show(k); pl.draw(); cv.classList.remove('out'); go();
+    // Frosted panels use a small still of the scene, without its clock.
+    const s = await LIVE.still(k, false, 240, Math.round(240 * innerHeight / innerWidth)); LIVE.done(); if (s && shown == k) quiet(call('still', { name: k, jpeg: s.split(',')[1] }));
+  };
+  await me.listen('run', x => { run = x.payload; go(); }); await T.event.listen('config', x => { cfg = { ...DEFAULTS, ...x.payload }; show(); });
+  addEventListener('resize', () => !run.on && shown && pl.draw());
+  await LIVE.ready; await show(); await quiet(call('ready'));
+}
+
 // ---------- the studio, and the browser preview ----------
+const still = matchMedia('(prefers-reduced-motion:reduce)');
+let hero, heroSeen = true, hov;
+// A picture for a card: the living scene when those are on, or the still wallpaper.
+function pic(s, c) { s.style.backgroundImage = `url(${wall(c.skin, 640, 400)})`; if (cfg.live) LIVE.still(sceneOf(c), cfg.clock).then(u => u && (s.style.backgroundImage = `url(${u})`)); }
 let show = () => {}, refresh = () => {}, ring = false, win = null, big;
 const ro = new ResizeObserver(es => es.forEach(e => size(e.target)));
-function size(s) { const w = s.clientWidth, v = +s.dataset.w, d = s.firstElementChild; if (!w || !d) return; const z = w / v; d.style.cssText = `width:${v}px;height:${s.clientHeight / z}px;transform:scale(${z})`; }
+function size(s) { const w = s.clientWidth, v = +s.dataset.w, d = s.querySelector(':scope>.desk'); if (!w || !d) return; const z = w / v; d.style.cssText = `width:${v}px;height:${s.clientHeight / z}px;transform:scale(${z})`; }
 function desk(s, c, state, w, ringOn) {
-  s.dataset.w = w; s.style.backgroundImage = `url(${wall(c.skin, 640, 400)})`;
+  s.dataset.w = w; if (s != big) pic(s, c);
   const d = document.createElement('div'); d.className = 'desk';
   for (const p of ['bar', 'dock', ...(ringOn ? ['orbit'] : [])]) { const e = document.createElement('div'); draw(e, p, c, state); d.append(e); }
-  s.replaceChildren(d); ro.observe(s); size(s);
+  s.replaceChildren(...(s == big && cfg.live && hero ? [hero.canvas, d] : [d])); ro.observe(s); size(s);
 }
 const toggleRing = () => { ring = !ring; show(); };
 function fakeOpen(a) { const f = a.wins[0]; st.apps.forEach(w => w.focused = false); if (f && win == a.name) { st.apps = st.apps.filter(w => w != f); win = null; } else { if (!f) st.apps.push({ hwnd: Date.now(), title: a.name, key: a.key, name: a.name }); st.apps.find(w => w.key == a.key).focused = true; win = a.name; } if (cfg.layout == 'orbit') ring = false; show(true); }
-const TOG = [['wallpaper', 'Use the matching wallpaper', 'Yours is backed up and returns when you quit. A slideshow returns as a still picture.'], ['autostart', 'Start with Windows', 'Loads quietly after you sign in.']];
+const TOG = [['wallpaper', 'Use the matching still wallpaper', 'Turns the living wallpaper off. Yours is backed up and returns when you quit. A slideshow returns as a still picture.'], ['autostart', 'Start with Windows', 'Loads quietly after you sign in.']];
 const TOG2 = [['solid', 'Always show, and shrink maximized windows to fit', 'When off, maximized windows fill the screen and the bar and dock step aside. Rest the pointer on their screen edge to bring them back.'], ['tint', 'Tint app icons', 'Recolours your real icons with the accent.'], ['h24', '24-hour clock', '']];
 function studio() {
   document.body.className = 'st'; root.outerHTML = `<main id="view"></main>`; const r = document.getElementById('view');
   const tog = v => `<div class="tog">${v.map(([k, a, b]) => `<label><input type="checkbox" id="t-${k}" data-k="${k}"><span>${a}<small>${b}</small></span></label>`).join('')}</div>`;
   r.innerHTML = `<div class="band hero"><div class="head"><div><h1 id="nm"></h1><p id="sub"></p></div><div class="acts"><button class="ui" id="pv">Previous</button><button class="ui main" id="nx">Next style</button></div></div>${T ? '' : '<div class="stage big" id="big"></div><p>This is a preview with sample apps. Point at the island, click icons, or press the left and right arrow keys to switch styles.</p>'}</div>
   ${T ? `<div class="band"><h2>On this PC</h2><div class="sws"><button class="ui" role="switch" id="sw-tb"><b>Windows taskbar</b><span></span></button><button class="ui" role="switch" id="sw-fc"><b>Bar and dock</b><span></span></button></div>${tog(TOG)}</div>` : ''}
+  <div class="band"><h2>Living wallpapers</h2><p>${T ? 'They play behind your desktop icons and stop while a window is maximized or a game is running. ' : ''}Every style has its own scene, or pick any scene for any style. The clock is part of each one.</p>
+  <div class="sws"><button class="ui" role="switch" id="sw-lv"><b>Living wallpaper</b><span></span></button><button class="ui" role="switch" id="sw-ck"><b>Clock in the scene</b><span></span></button></div>
+  <div class="two"><label>Clock size <span id="czv"></span><input type="range" id="cz" min="0.6" max="1.3" step="0.05"></label><button class="ui" id="auto">Match the scene to the style</button></div><div class="gal scn" id="scn"></div></div>
   <div class="band" id="styles"><h2>Presets</h2><div class="gal" id="gal"></div></div>
   <div class="band mix"><h2>Mix your own</h2><section><h3>Layout</h3><div class="seg" id="lay"></div></section><section><h3>Skin</h3><div class="sks" id="sks"></div></section>
   <section class="tune"><label>Accent colour<br><input type="color" id="ac"> <button class="ui" id="ac0">Use the skin’s</button></label><label>Size <span id="szv"></span><input type="range" id="sz" min="0.8" max="1.5" step="0.05"></label><label>Roundness <span id="rdv"></span><input type="range" id="rd" min="0" max="2" step="0.1"></label></section>
@@ -143,39 +169,46 @@ function studio() {
   const demo = demoState(); demo.media.playing = false;
   let savedKey;
   const cards = () => {
-    const k = JSON.stringify(cfg.saved); if (k == savedKey) return; savedKey = k;
+    const k = JSON.stringify([cfg.saved, cfg.live, cfg.clock]); if (k == savedKey) return; savedKey = k;
     $('gal').innerHTML = all().map((p, i) => `<div class="cell"><button class="card" data-i="${i}"><span class="stage" style="display:block" aria-hidden="true" inert></span><b>${esc(p.name)}</b><small>${LAYOUTS[p.layout][0]}, ${SKINS[p.skin][0]}</small></button>${i >= PRESETS.length ? `<button class="ui del" data-del="${i - PRESETS.length}" aria-label="Delete ${esc(p.name)}">Delete</button>` : ''}</div>`).join('');
-    document.querySelectorAll('#gal .stage').forEach((s, i) => { const p = all()[i]; desk(s, { ...DEFAULTS, ...p }, demo, 760, p.layout == 'orbit'); });
+    document.querySelectorAll('#gal .stage').forEach((s, i) => { const p = all()[i]; desk(s, { ...DEFAULTS, ...p }, demo, 760, p.layout == 'orbit' && !cfg.live); });
   };
   $('lay').innerHTML = Object.entries(LAYOUTS).map(([k, [a, b]]) => `<button class="ui" data-l="${k}">${a}<small>${b}</small></button>`).join('');
   $('sks').innerHTML = Object.entries(SKINS).map(([k, [a]]) => `<button class="sw" data-s="${k}"><i style="background-image:url(${wall(k, 640, 400)})"></i>${a}</button>`).join('');
+  $('scn').innerHTML = Object.entries(SCENES).map(([k, s]) => `<button class="card" data-scene="${k}"><span class="stage"></span><b>${s.name}</b><small>${s.note}</small></button>`).join('');
+  document.querySelectorAll('#scn .card').forEach(c => LIVE.still(c.dataset.scene).then(u => { if (u) c.firstChild.style.backgroundImage = `url(${u})`; }));
+  // Point at a scene to see it move.
+  const peek = c => { if (!c) { if (hov) { hov.play(false); hov.canvas.remove(); } return; } if (still.matches) return; hov ||= new LIVE.Player(document.createElement('canvas'), { cap: 640 }); if (!hov.ok || c.firstChild == hov.canvas.parentNode) return; c.firstChild.append(hov.canvas); hov.show(c.dataset.scene); hov.draw(); hov.play(true); };
+  $('scn').addEventListener('pointerover', e => peek(e.target.closest('.card'))); $('scn').addEventListener('pointerleave', () => peek()); $('scn').addEventListener('focusin', e => peek(e.target.closest('.card'))); $('scn').addEventListener('focusout', () => peek());
+  if (big) { hero = new LIVE.Player(document.createElement('canvas'), { cap: 1600 }); if (!hero.ok) hero = null; else LIVE.ready.then(() => { hero.fonts = 1; hero.scene && cfg.live && hero.draw(); }); new IntersectionObserver(v => { heroSeen = v[0].isIntersecting; hero?.play(heroSeen && cfg.live && !still.matches); }).observe(big); if (hero) setInterval(() => still.matches && cfg.live && hero.draw(), 5000); }
   let was = '';
   show = keep => {
-    cards(); $('nm').textContent = cfg.name || 'Your mix'; $('sub').textContent = `${LAYOUTS[cfg.layout][0]} with ${SKINS[cfg.skin][0]}. ${LAYOUTS[cfg.layout][1]}.`;
-    document.querySelectorAll('.card').forEach((c, i) => c.setAttribute('aria-pressed', all()[i].name == cfg.name));
+    LIVE.h24 = cfg.h24; cards(); $('nm').textContent = cfg.name || 'Your mix'; $('sub').textContent = `${LAYOUTS[cfg.layout][0]} with ${SKINS[cfg.skin][0]}. ${LAYOUTS[cfg.layout][1]}.` + (cfg.live ? ` Wallpaper: ${SCENES[sceneOf(cfg)].name}.` : '');
+    document.querySelectorAll('[data-scene]').forEach(b => b.setAttribute('aria-pressed', cfg.live && b.dataset.scene == sceneOf(cfg))); $('cz').value = cfg.clockSize; $('czv').textContent = Math.round(cfg.clockSize * 100) + '%'; $('auto').disabled = !cfg.scene;
+    document.querySelectorAll('#gal .card').forEach((c, i) => c.setAttribute('aria-pressed', all()[i].name == cfg.name));
     document.querySelectorAll('[data-l]').forEach(b => b.setAttribute('aria-pressed', b.dataset.l == cfg.layout)); document.querySelectorAll('[data-s]').forEach(b => b.setAttribute('aria-pressed', b.dataset.s == cfg.skin));
     $('ac').value = cfg.accent || SKINS[cfg.skin][1]; $('sz').value = cfg.size; $('rd').value = cfg.round; $('szv').textContent = Math.round(cfg.size * 100) + '%'; $('rdv').textContent = Math.round(cfg.round * 100) + '%';
     document.querySelectorAll('[data-k]').forEach(i => i.checked = !!cfg[i.dataset.k]);
-    for (const [i, k] of [['sw-tb', 'hideTaskbar'], ['sw-fc', 'off']]) { const b = $(i); if (b) { b.setAttribute('aria-checked', !cfg[k]); b.lastChild.textContent = cfg[k] ? 'Off' : 'On'; } }
-    if (big) { if (was != cfg.layout + cfg.skin) { ring = cfg.layout == 'orbit' && keep !== true; was = cfg.layout + cfg.skin; } const w = big.clientWidth < 600 ? 640 : 1120; big.style.aspectRatio = w == 640 ? '1' : '16/9'; desk(big, cfg, st, w, ring); if (ring === false && keep !== true) big.querySelector('.isl')?.classList.add('open'); big.style.backgroundImage = `url(${wall(cfg.skin)})`; if (win) { const f = document.createElement('div'); f.className = 'fake'; f.innerHTML = '<b></b><p>Sample window. Click its icon again to close it.</p>'; f.firstChild.textContent = win; big.firstChild.prepend(f); } }
+    for (const [i, on] of [['sw-tb', !cfg.hideTaskbar], ['sw-fc', !cfg.off], ['sw-lv', cfg.live], ['sw-ck', cfg.clock]]) { const b = $(i); if (b) { b.setAttribute('aria-checked', !!on); b.lastChild.textContent = on ? 'On' : 'Off'; } }
+    if (big) { if (was != cfg.layout + cfg.skin) { ring = cfg.layout == 'orbit' && keep !== true && !cfg.live; was = cfg.layout + cfg.skin; } const w = big.clientWidth < 600 ? 640 : 1120; big.style.aspectRatio = w == 640 ? '1' : '16/9'; desk(big, cfg, st, w, ring); if (!cfg.live && ring === false && keep !== true) big.querySelector('.isl')?.classList.add('open'); big.style.backgroundImage = `url(${wall(cfg.skin)})`; if (hero) { hero.clock = cfg.clock; hero.size = cfg.clockSize; if (cfg.live) { hero.show(sceneOf(cfg)); hero.draw(); } hero.play(heroSeen && cfg.live && !still.matches); } if (win) { const f = document.createElement('div'); f.className = 'fake'; f.innerHTML = '<b></b><p>Sample window. Click its icon again to close it.</p>'; f.firstChild.textContent = win; big.querySelector('.desk').prepend(f); } }
   };
   refresh = () => big && big.querySelectorAll('.fx').forEach(e => fillIn(e, cfg, st));
   r.addEventListener('click', e => {
     const b = e.target.closest('button'); if (!b || b.closest('#big')) return; const d = b.dataset;
-    if (d.i) use(all()[+d.i]); else if (d.del) set({ saved: cfg.saved.filter((_, i) => i != +d.del) }); else if (d.l) set({ layout: d.l, name: '' }); else if (d.s) set({ skin: d.s, name: '', accent: null });
-    else if (b.id == 'nx') step(1); else if (b.id == 'pv') step(-1); else if (b.id == 'ac0') set({ accent: null }); else if (b.id == 'sw-tb') set({ hideTaskbar: !cfg.hideTaskbar }); else if (b.id == 'sw-fc') set({ off: !cfg.off }); else if (b.id == 'qt') call('quit');
-    if (d.i && big && big.getBoundingClientRect().bottom < 80) big.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (d.scene) set({ scene: d.scene, live: true, wallpaper: false }); else if (d.i) use(all()[+d.i]); else if (d.del) set({ saved: cfg.saved.filter((_, i) => i != +d.del) }); else if (d.l) set({ layout: d.l, name: '' }); else if (d.s) set({ skin: d.s, name: '', accent: null });
+    else if (b.id == 'nx') step(1); else if (b.id == 'pv') step(-1); else if (b.id == 'ac0') set({ accent: null }); else if (b.id == 'sw-tb') set({ hideTaskbar: !cfg.hideTaskbar }); else if (b.id == 'sw-fc') set({ off: !cfg.off }); else if (b.id == 'sw-lv') set({ live: !cfg.live, ...(!cfg.live && { wallpaper: false }) }); else if (b.id == 'sw-ck') set({ clock: !cfg.clock }); else if (b.id == 'auto') set({ scene: null }); else if (b.id == 'qt') call('quit');
+    if ((d.i || d.scene) && big && big.getBoundingClientRect().bottom < 80) big.scrollIntoView({ behavior: 'smooth', block: 'center' });
   });
-  r.addEventListener('change', e => { const k = e.target.dataset.k; if (k) set({ [k]: e.target.checked }); });
-  let dt; r.addEventListener('input', e => { const p = { ac: ['accent', String], sz: ['size', Number], rd: ['round', Number] }[e.target.id]; if (p) { clearTimeout(dt); const v = e.target.value; dt = setTimeout(() => set({ [p[0]]: p[1](v), name: '' }), 90); } });
-  $('sv').addEventListener('submit', e => { e.preventDefault(); const name = $('svn').value.trim(); if (!name) return say('Type a name first.'); if (all().some(p => p.name == name)) return say('That name is taken. Try another.'); const { layout, skin, accent, round } = cfg; $('svn').value = ''; set({ name, saved: [...cfg.saved, { name, layout, skin, accent, round }] }); say(`Saved ${name}.`); });
+  r.addEventListener('change', e => { const k = e.target.dataset.k; if (k) set({ [k]: e.target.checked, ...(k == 'wallpaper' && e.target.checked && { live: false }) }); });
+  let dt; r.addEventListener('input', e => { const p = { ac: ['accent', String], sz: ['size', Number], rd: ['round', Number], cz: ['clockSize', Number] }[e.target.id]; if (p) { clearTimeout(dt); const v = e.target.value; dt = setTimeout(() => set({ [p[0]]: p[1](v), ...(p[0] != 'clockSize' && { name: '' }) }), 90); } });
+  $('sv').addEventListener('submit', e => { e.preventDefault(); const name = $('svn').value.trim(); if (!name) return say('Type a name first.'); if (all().some(p => p.name == name)) return say('That name is taken. Try another.'); const { layout, skin, accent, round, scene } = cfg; $('svn').value = ''; set({ name, saved: [...cfg.saved, { name, layout, skin, accent, round, scene }] }); say(`Saved ${name}.`); });
   addEventListener('keydown', e => { if (e.target.closest?.('input') || !['ArrowRight', 'ArrowLeft'].includes(e.key) || e.ctrlKey || e.altKey || e.metaKey) return; step(e.key == 'ArrowRight' ? 1 : -1); });
   if (big) { let bw = 0; new ResizeObserver(() => { const n = big.clientWidth < 600; if (n !== bw) { bw = n; show(true); } }).observe(big); setInterval(refresh, 5000); }
   if (T) { T.event.listen('notice', x => say(x.payload)); T.event.listen('config', x => { cfg = { ...DEFAULTS, ...x.payload }; show(); }); }
   document.fonts.ready.then(() => show());
 }
 (async () => {
-  if (T) { const d = await call('load'); cfg = { ...DEFAULTS, ...(d.config || {}) }; st = { icons: {}, apps: [], pins: cfg.pins || d.pins, stats: {}, media: null }; if (label == 'studio') studio(); else await part(); }
-  else { try { cfg = { ...cfg, ...JSON.parse(localStorage.getItem('screens') || localStorage.getItem('facet') || '{}') }; } catch {} studio(); show(); }
+  if (T) { const d = await call('load'); cfg = { ...DEFAULTS, ...(d.config || {}) }; st = { icons: {}, apps: [], pins: cfg.pins || d.pins, stats: {}, media: null }; if (label == 'studio') studio(); else if (label == 'wall') await wallPage(); else await part(); }
+  else { try { cfg = { ...cfg, live: true, ...JSON.parse(localStorage.getItem('screens') || localStorage.getItem('facet') || '{}') }; } catch {} studio(); show(); }
 })();
 }

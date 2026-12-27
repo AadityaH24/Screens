@@ -18,7 +18,7 @@ const PRESETS = [
   ['Loud Rail', 'rail', 'brutal'], ['Quiet Notch', 'notch', 'minimal'], ['Toybox', 'dock', 'clay'], ['Class of 95', 'taskbar', 'retro'], ['Drafting Table', 'rail', 'blueprint'],
   ['Phosphor', 'split', 'tui'], ['Sunset Quest', 'dock', 'pixel'], ['Field Archive', 'orbit', 'archive'], ['Soft Island', 'island', 'neu'], ['Writing Desk', 'dock', 'skeu'],
 ].map(([name, layout, skin]) => ({ name, layout, skin }));
-const DEFAULTS = { ...PRESETS[0], accent: null, size: 1, round: 1, off: false, solid: false, tint: false, h24: true, hideTaskbar: false, wallpaper: false, autostart: false, pins: null, saved: [] };
+const DEFAULTS = { ...PRESETS[0], accent: null, size: 1, round: 1, off: false, solid: false, tint: false, h24: true, hideTaskbar: false, wallpaper: false, live: false, scene: null, clock: true, clockSize: 1, autostart: false, pins: null, saved: [] };
 
 const G = {
   start: '<path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z" fill="currentColor" stroke="none"/>', folder: '<path d="M3 6h7l2 3h9v10H3z"/>', web: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c-5 5-5 13 0 18c5-5 5-13 0-18"/>',
