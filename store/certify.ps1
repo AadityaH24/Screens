@@ -7,7 +7,7 @@ if (-not (Test-Path $cert)) { Write-Host 'The certification kit is not installed
 $sign = Get-ChildItem "$kits\bin\10.*\x64\signtool.exe" | Sort-Object { [version]$_.Directory.Parent.Name } | Select-Object -Last 1
 $publisher = ([xml](Get-Content "$out\package\AppxManifest.xml")).Package.Identity.Publisher
 $c = New-SelfSignedCertificate -Type Custom -Subject $publisher -KeyUsage DigitalSignature -FriendlyName 'Screens test' -CertStoreLocation Cert:\CurrentUser\My -TextExtension '2.5.29.37={text}1.3.6.1.5.5.7.3.3', '2.5.29.19={text}'
-Export-Certificate $c -FilePath "$env:TEMP\screens-test.cer" | Out-Null
+[IO.File]::WriteAllBytes("$env:TEMP\screens-test.cer", $c.RawData)
 Import-Certificate "$env:TEMP\screens-test.cer" -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
 Import-Certificate "$env:TEMP\screens-test.cer" -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
 $copy = "$env:TEMP\screens-signed.msix"; Copy-Item $msix $copy -Force
