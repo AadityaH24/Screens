@@ -1,0 +1,14 @@
+# Building Screens
+
+- **On Windows:** install Rust, then run `cargo build --release` in `src-tauri`.
+- **From Linux:** add the `x86_64-pc-windows-gnu` target and mingw-w64, then run `cargo build --release --target x86_64-pc-windows-gnu`. Ship `WebView2Loader.dll` beside the exe.
+- **Styles only:** open `ui/index.html` in a browser. It runs with sample apps.
+- **Check a PC:** `screens.exe --selftest` writes `screens-selftest.json` with what each Windows call returned.
+
+## Adding things
+
+- **Preset:** one line in `PRESETS` in `ui/data.js`.
+- **Skin:** a name in `SKINS`, variables in `ui/skins.css`, a painter in `ui/walls.js`.
+- **Pet:** a drawing function in `ui/pets.js`.
+- **Living wallpaper:** a scene in `ui/live.js`.
+- **Shelf contents:** `src-tauri/src/shelves.rs`.

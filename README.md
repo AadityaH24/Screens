@@ -1,14 +1,68 @@
 # Screens
 
-Switchable desktop styles for Windows: 7 layouts and 15 skins that sit over the standard taskbar, and 16 living wallpapers with a clock in the scene, app shelves in 5 designs and 11 desktop pets. Up to 0.2 the app was called Facet.
+**Make your Windows desktop look like something else entirely.** Screens replaces the look of the standard taskbar with designed bars, docks and islands, and fills the empty desktop with living wallpapers, app shelves and small pets.
 
-## Building
-Tauri 2 app. `ui/` is plain HTML, CSS and JavaScript; `src-tauri/` is Rust.
+![Six Screens presets, one after another](docs/images/styles.gif)
 
-- On Windows: install Rust, then run `cargo build --release` in `src-tauri`.
-- From Linux: add the `x86_64-pc-windows-gnu` target and mingw-w64, then `cargo build --release --target x86_64-pc-windows-gnu`. Ship `WebView2Loader.dll` beside the exe.
-- Open `ui/index.html` in a browser to work on styles without the app.
-- `screens.exe --selftest` writes `screens-selftest.json` with what each Windows call returned.
+### [Download the latest version](https://github.com/AadityaH24/Screens/releases/latest) · [What it does](#what-it-does) · [Questions](#questions)
 
-Add a preset: one line in `PRESETS` in `ui/data.js`. Add a pet: a drawing function in `ui/pets.js`. Shelf contents come from `src-tauri/src/shelves.rs`. Add a skin: a name in `SKINS`, variables in `ui/skins.css`, a painter in `ui/walls.js`.
-Fonts in `ui/fonts` are from Fontsource under the SIL Open Font License.
+> Screens is an early build. It has been tested in a browser and a Windows emulator but not yet fully on real PCs, so expect some rough edges. Quitting puts your own taskbar and wallpaper back.
+
+## What it does
+
+**15 presets, one shortcut.** Press Ctrl+Alt+Right for the next look. Mix any of 7 layouts with any of 15 skins, change the colour, size and roundness, and save your own.
+
+| | |
+|---|---|
+| ![Glass Island](docs/images/glass-island.jpg) **Glass Island** | ![Night City](docs/images/night-city.jpg) **Night City** |
+| ![Green Hills](docs/images/green-hills.jpg) **Green Hills** | ![Loud Rail](docs/images/loud-rail.jpg) **Loud Rail** |
+| ![Quiet Notch](docs/images/quiet-notch.jpg) **Quiet Notch** | ![Drafting Table](docs/images/drafting-table.jpg) **Drafting Table** |
+| ![Toybox](docs/images/toybox.jpg) **Toybox** | ![Soft Island](docs/images/soft-island.jpg) **Soft Island** |
+
+**Living wallpapers.** 16 moving scenes, each with a clock drawn into it: written in fog, pressed into sand, made of cloud. They stop behind maximized windows and games, and slow down on battery.
+
+**App shelves.** Games, Work and Recent sit on your desktop in five designs. Games come from Steam and Epic by themselves. Drag a shelf anywhere and it stays there.
+
+**Pets.** Pick them up, throw them, play ball or give them a treat. They walk along the dock, dance to your music and nap when you are away.
+
+![The 11 pets: Byte, Jelly, Volt, Wisp, Bubbles, Mochi, Quack, Fold, Tock, Tilde and Floppy](docs/images/pets.jpg)
+
+**Out of the way when you work.** Apps still maximize and go fullscreen over the whole screen.
+
+*Pictures are from the app's built-in preview, with sample apps and files.*
+
+## Install
+
+1. Download `Screens-0.5-windows.zip` from the [latest release](https://github.com/AadityaH24/Screens/releases/latest) and unzip the whole folder.
+2. Open `screens.exe`. Nothing is installed.
+3. Pick a preset, then turn the **Windows taskbar** switch off when you are happy.
+
+Windows may say the publisher is unknown, because this build is not signed yet. If you downloaded it from this page and want to go ahead, choose **More info**, then **Run anyway**. The release lists a SHA-256 checksum, so you can check your copy first.
+
+Made for 64-bit Windows 11.
+
+## Shortcuts
+
+| Keys | What happens |
+|---|---|
+| Ctrl+Alt+Right / Left | Next or previous style |
+| Ctrl+Alt+S | Style window |
+| Ctrl+Alt+Space | App ring at the pointer |
+| Ctrl+Alt+T | Windows taskbar on or off |
+| Ctrl+Alt+B | Bar and dock on or off |
+
+## Questions
+
+**How do I get my normal desktop back?** Right-click the Screens tray icon and choose **Quit and restore Windows**. If the taskbar is ever missing, press Ctrl+Alt+T.
+
+**Does it send anything anywhere?** Screens itself sends nothing. Your settings, recent files and game list are read on your PC and stay there. Its windows are drawn by Microsoft's WebView2, which is part of Windows 11.
+
+**What is missing?** It works on the main screen only and does not show other apps' tray icons.
+
+**How do I remove it?** Turn off **Start with Windows** in the style window, quit, then delete the folder and `%APPDATA%\app.screens.desktop`.
+
+## Build it yourself
+
+See [BUILDING.md](BUILDING.md). Screens is made with [Tauri 2](https://tauri.app): plain HTML, CSS and JavaScript in `ui/`, and Rust in `src-tauri/`.
+
+The fonts are from [Fontsource](https://fontsource.org) under the SIL Open Font License.
