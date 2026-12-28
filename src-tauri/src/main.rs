@@ -675,8 +675,8 @@ fn selftest(file: &str) {
     let hidden = win::visible_taskbar_rect().is_none();
     win::restore_taskbar(state);
     let (wins, cover) = win::windows_open(&mut Default::default());
-    let r = json!({ "children": { let e = std::env::current_exe().unwrap(); let t = std::env::var("PUBLIC").unwrap() + "\\screens-copy.exe"; let _ = fs::copy(&e, &t); let e = e.to_string_lossy().into_owned();
-            [(&e, None), (&e, Some(1)), (&e, Some(2)), (&e, Some(4)), (&t, None), (&t, Some(1)), (&t, Some(4))].map(|(x, p)| format!("{x} {p:?} -> packaged {:?}", win::spawn_policy(&format!("\"{x}\" --who"), p))) },
+    let r = json!({ "children": ({ let e = std::env::current_exe().unwrap(); let t = std::env::var("PUBLIC").unwrap() + "\\screens-copy.exe"; let _ = fs::copy(&e, &t); let e = e.to_string_lossy().into_owned();
+            [(&e, None), (&e, Some(1)), (&e, Some(2)), (&e, Some(4)), (&t, None), (&t, Some(1)), (&t, Some(4))].map(|(x, p)| format!("{x} {p:?} -> packaged {:?}", win::spawn_policy(&format!("\"{x}\" --who"), p))) }),
         "packaged": win::packaged(), "package_folder": win::package_folder(), "starts_with_windows": startup, "at_sign_in": win::started_at_sign_in(), "shelves": shelves::load(), "apps": shelves::apps().len(), "desktop": win::desktop_test(), "events": events, "stats": win::stats(&mut cpu, 0, true), "taskbar_state": state, "hidden": hidden, "state_after": win::taskbar_state(), "windows": wins, "pins": win::taskbar_pins(),
         "explorer_icon_bytes": win::icon_png(r"C:\Windows\explorer.exe").map(|b| b.len()), "media": win::MediaWatch::new(tx).ok().and_then(|m| m.read(None)).is_some(), "wallpaper": win::wallpaper(), "cover": cover, "pointer": win::pointer() });
     let _ = fs::write(file, serde_json::to_vec_pretty(&r).unwrap());
