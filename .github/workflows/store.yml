@@ -27,6 +27,9 @@ jobs:
       - name: Install and run it
         shell: powershell
         run: store\test.ps1
+      - name: Windows App Certification Kit
+        shell: powershell
+        run: store\certify.ps1
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -34,3 +37,4 @@ jobs:
           path: |
             store/out/*.msix
             store/out/test/**
+            store/out/package/**
