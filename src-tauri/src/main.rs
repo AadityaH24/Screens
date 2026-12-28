@@ -172,13 +172,25 @@ fn read_config(app: &AppHandle) -> Value {
     fs::read(dir(app).join("config.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null)
 }
 
+/// Programs that can do the watching, best first. Windows stops everything that runs from a Store package at once
+/// when it updates or removes it, so the watchdog there runs from a copy in the data folder.
+fn watchdog_exe(app: &AppHandle) -> [Option<PathBuf>; 2] {
+    let me = std::env::current_exe().ok();
+    let copy = me.as_ref().filter(|_| win::packaged()).and_then(|m| {
+        let c = dir(app).join("screens-watchdog.exe");
+        // The version is not in the file name, so go by what is inside.
+        let same = fs::read(m).ok().zip(fs::read(&c).ok()).is_some_and(|(a, b)| a == b);
+        (same || fs::copy(m, &c).is_ok()).then_some(c)
+    });
+    [copy, me]
+}
 fn taskbar(app: &AppHandle, hide: bool) {
     let st: St = app.state();
     let mut c = st.lock().unwrap();
     match (hide, c.taskbar.is_some()) {
         (true, false) => {
             let was = win::taskbar_state();
-            let dog = std::env::current_exe().ok().and_then(|e| Command::new(e).args(["--watchdog", &std::process::id().to_string(), &was.to_string()]).spawn().ok());
+            let dog = watchdog_exe(app).into_iter().flatten().find_map(|e| Command::new(e).args(["--watchdog", &std::process::id().to_string(), &was.to_string()]).spawn().ok());
             // No watchdog, no hiding: a crash must never leave someone without a taskbar.
             if dog.is_some() { win::hide_taskbar(); c.taskbar = Some((was, dog)); }
         }

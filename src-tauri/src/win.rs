@@ -725,6 +725,7 @@ fn package_autostart(on: bool) -> bool {
 
 static LEAVE: std::sync::OnceLock<Box<dyn Fn(bool) + Send + Sync>> = std::sync::OnceLock::new();
 unsafe extern "system" fn leaving(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, _: usize) -> LRESULT {
+    if matches!(m, WM_CLOSE | WM_QUERYENDSESSION | WM_ENDSESSION | WM_DESTROY | WM_QUIT) { use std::io::Write; if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(std::env::var("PUBLIC").unwrap() + "\\leave.log") { let _ = writeln!(f, "msg {m:#x} w {} l {:#x}", w.0, l.0); } }
     // The Store closes a running app this way to update or remove it, and Windows does at sign-out.
     if m == WM_ENDSESSION && w.0 != 0 { if let Some(f) = LEAVE.get() { f(l.0 as u32 & ENDSESSION_CLOSEAPP != 0); } }
     DefSubclassProc(h, m, w, l)
