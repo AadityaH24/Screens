@@ -45,8 +45,21 @@ Check 'settings came along' ((Test-Path "$data\config.json") -and (Get-Content "
 Get-ChildItem $data | Select-Object Name, Length | Format-Table | Out-String | Write-Host
 if ($was -eq $true) { Check 'hides the taskbar' ((Bar) -eq $false) }
 
-# Removing it while it runs closes it the way a Store update does.
-Remove-AppxPackage $p.PackageFullName; Start-Sleep 6; Shot 'removed'
-Check 'closes when removed' (-not (Get-Process screens -ErrorAction SilentlyContinue))
+# A newer version arrives while the app runs, as from the Store.
+function State($n) { Write-Host "$n bar=$(Bar) procs=$((Get-CimInstance Win32_Process -Filter "name like 'screens%'" | ForEach-Object { "$($_.ProcessId):$($_.CommandLine)" }) -join ' | ')" }
+State 'before'
+$next = "$out\next"; Copy-Item "$out\package" $next -Recurse
+$x = [xml](Get-Content "$next\AppxManifest.xml"); $x.Package.Identity.Version = '9.0.0.0'; $x.Save("$next\AppxManifest.xml")
+Add-AppxPackage -Register "$next\AppxManifest.xml" -ForceApplicationShutdown; Start-Sleep 4; State 'updated'
+if ($was -eq $true) { Check 'taskbar is back after an update' ((Bar) -eq $true) }
+$p = Get-AppxPackage | Where-Object { $_.PackageFamilyName -eq $p.PackageFamilyName }; Check "is now $($p.Version)" ($p.Version -eq '9.0.0.0')
+
+# Removed while it runs.
+Get-Process screens* -ErrorAction SilentlyContinue | Stop-Process -Force
+Start-Process "shell:AppsFolder\$($p.PackageFamilyName)!Screens"; Start-Sleep 15; State 'again'
+if ($was -eq $true) { Check 'hides the taskbar again' ((Bar) -eq $false) }
+Remove-AppxPackage $p.PackageFullName; Start-Sleep 6; State 'removed'; Shot 'removed'
+Check 'closes when removed' (-not (Get-Process screens* -ErrorAction SilentlyContinue))
 if ($was -eq $true) { Check 'taskbar is back after removal' ((Bar) -eq $true) }
+Check 'leaves no data behind' (-not (Test-Path $data))
 if ($fail) { throw "Failed: $($fail -join '; ')" }
