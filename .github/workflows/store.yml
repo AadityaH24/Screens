@@ -1,0 +1,36 @@
+name: Store package
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [src-tauri/**, ui/**, store/**, .github/workflows/store.yml]
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            src-tauri/target
+          key: cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
+      - name: Unit tests
+        run: cargo test --release
+        working-directory: src-tauri
+      - name: Build the package
+        shell: powershell
+        run: store\build.ps1
+      - name: Install and run it
+        shell: powershell
+        run: store\test.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: store-package
+          path: |
+            store/out/*.msix
+            store/out/test/**

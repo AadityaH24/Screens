@@ -12,3 +12,9 @@
 - **Pet:** a drawing function in `ui/pets.js`.
 - **Living wallpaper:** a scene in `ui/live.js`.
 - **Shelf contents:** `src-tauri/src/shelves.rs`.
+
+## Microsoft Store package
+
+`store/identity.env` holds the names from Partner Center. On Windows, `store\build.ps1` makes the package in `store\out`; GitHub does the same on every change and tries the result on a Windows machine (see **Actions**, *Store package*). The listing text is in `store/LISTING.md`.
+
+To try the package without signing it, turn on **Developer Mode** in Windows settings, then run `Add-AppxPackage -Register store\out\package\AppxManifest.xml` in PowerShell.

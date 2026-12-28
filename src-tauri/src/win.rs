@@ -5,6 +5,7 @@ use serde_json::{json, Value};
 use std::{cell::{Cell, RefCell}, ffi::OsStr, os::windows::ffi::OsStrExt, path::Path, sync::{mpsc::Sender, Mutex}};
 use windows::{
     core::*,
+    ApplicationModel::{Activation::ActivationKind, AppInstance, StartupTask, StartupTaskState},
     Foundation::TypedEventHandler,
     Media::Control::*,
     Storage::Streams::DataReader,
@@ -12,8 +13,8 @@ use windows::{
         Foundation::*,
         Graphics::{Dwm::*, Gdi::*},
         Media::Audio::{Endpoints::{IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl}, *},
-        Storage::{EnhancedStorage::PKEY_AppUserModel_ID, FileSystem::*},
-        System::{Com::*, Power::*, Registry::*, SystemInformation::*, Threading::*},
+        Storage::{EnhancedStorage::PKEY_AppUserModel_ID, FileSystem::*, Packaging::Appx::GetCurrentPackageFullName},
+        System::{Com::*, Recovery::*, Power::*, Registry::*, SystemInformation::*, Threading::*},
         UI::{
             Accessibility::*,
             Input::KeyboardAndMouse::*,
@@ -687,19 +688,73 @@ pub fn message(text: &str) {
     let t = wide(text);
     unsafe { MessageBoxW(None, PCWSTR(t.as_ptr()), w!("Screens"), MB_OK | MB_ICONINFORMATION); }
 }
-pub fn autostart(on: bool) {
+// ---------- running from a Microsoft Store package ----------
+
+/// Store packages see a private copy of parts of the disk and registry, so a few things work differently there.
+pub fn packaged() -> bool {
+    static P: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *P.get_or_init(|| { let mut n = 0; unsafe { GetCurrentPackageFullName(&mut n, None) != APPMODEL_ERROR_NO_PACKAGE } })
+}
+/// The package's own data folder. Explorer can open files there, unlike new files a package makes in AppData.
+pub fn package_folder() -> Option<std::path::PathBuf> {
+    if !packaged() { return None; }
+    Some(windows::Storage::ApplicationData::Current().ok()?.LocalFolder().ok()?.Path().ok()?.to_string_lossy().into())
+}
+const TASK: &str = "ScreensStartup"; // also in store/AppxManifest.xml
+/// Was Screens opened by Windows at sign-in, not by a person?
+pub fn started_at_sign_in() -> bool {
+    packaged() && AppInstance::GetActivatedEventArgs().and_then(|a| a.Kind()).is_ok_and(|k| k == ActivationKind::StartupTask)
+}
+/// For a package: does it start with Windows? People can also change this in Task Manager.
+pub fn starts_with_windows() -> Option<bool> {
+    if !packaged() { return None; }
+    let on = |s| s == StartupTaskState::Enabled || s == StartupTaskState::EnabledByPolicy;
+    std::thread::spawn(move || { com_init(); StartupTask::GetAsync(&TASK.into())?.join()?.State().map(on) }).join().ok()?.ok()
+}
+fn package_autostart(on: bool) -> bool {
+    std::thread::spawn(move || {
+        com_init();
+        let t = StartupTask::GetAsync(&TASK.into())?.join()?;
+        if !on { t.Disable()?; return Ok(true); }
+        let s = t.RequestEnableAsync()?.join()?;
+        Ok::<_, Error>(s == StartupTaskState::Enabled || s == StartupTaskState::EnabledByPolicy)
+    }).join().is_ok_and(|r| r.unwrap_or(false))
+}
+
+// ---------- when Windows closes the app ----------
+
+static LEAVE: std::sync::OnceLock<Box<dyn Fn(bool) + Send + Sync>> = std::sync::OnceLock::new();
+unsafe extern "system" fn leaving(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, _: usize) -> LRESULT {
+    // The Store closes a running app this way to update or remove it, and Windows does at sign-out.
+    if m == WM_ENDSESSION && w.0 != 0 { if let Some(f) = LEAVE.get() { f(l.0 as u32 & ENDSESSION_CLOSEAPP != 0); } }
+    DefSubclassProc(h, m, w, l)
+}
+/// Calls `f` just before Windows ends the app; it is told whether only this app is being closed.
+pub fn on_leave(hwnd: HWND, f: impl Fn(bool) + Send + Sync + 'static) {
+    let _ = LEAVE.set(Box::new(f));
+    unsafe {
+        let _ = SetWindowSubclass(hwnd, Some(leaving), 1, 0);
+        // After an update, open again without the style window.
+        if packaged() { let _ = RegisterApplicationRestart(w!("--quiet"), RESTART_NO_CRASH | RESTART_NO_HANG | RESTART_NO_REBOOT); }
+    }
+}
+
+/// Returns whether Windows accepted it.
+pub fn autostart(on: bool) -> bool {
+    if packaged() { return package_autostart(on); }
     const KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
     unsafe {
         // The name used up to 0.2.
         let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, KEY, w!("Facet"));
         if on {
-            let Ok(exe) = std::env::current_exe() else { return };
+            let Ok(exe) = std::env::current_exe() else { return false };
             let v = wide(format!("\"{}\" --quiet", exe.display()));
-            let _ = RegSetKeyValueW(HKEY_CURRENT_USER, KEY, w!("Screens"), REG_SZ.0, Some(v.as_ptr() as _), (v.len() * 2) as u32);
+            return RegSetKeyValueW(HKEY_CURRENT_USER, KEY, w!("Screens"), REG_SZ.0, Some(v.as_ptr() as _), (v.len() * 2) as u32).is_ok();
         } else {
             let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, KEY, w!("Screens"));
         }
     }
+    true
 }
 
 #[cfg(test)]
@@ -746,6 +801,22 @@ mod tests {
             assert_eq!(GetWindowLongPtrW(shelf, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0, 0);
             for h in [shelf, app, picture, top, progman] { let _ = DestroyWindow(h); }
         }
+    }
+    #[test]
+    fn hears_that_windows_is_closing_it() {
+        use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+        static HEARD: AtomicU32 = AtomicU32::new(0);
+        unsafe {
+            let h = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), None, WS_POPUP, 0, 0, 9, 9, None, None, None, None).unwrap();
+            on_leave(h, |only_us| { HEARD.fetch_add(if only_us { 10 } else { 1 }, SeqCst); });
+            SendMessageW(h, WM_ENDSESSION, Some(WPARAM(0)), Some(LPARAM(0)));
+            assert_eq!(HEARD.load(SeqCst), 0);
+            SendMessageW(h, WM_ENDSESSION, Some(WPARAM(1)), Some(LPARAM(0)));
+            SendMessageW(h, WM_ENDSESSION, Some(WPARAM(1)), Some(LPARAM(ENDSESSION_CLOSEAPP as isize)));
+            assert_eq!(HEARD.load(SeqCst), 11);
+            let _ = DestroyWindow(h);
+        }
+        assert!(!packaged() && package_folder().is_none() && !started_at_sign_in() && starts_with_windows().is_none());
     }
     #[test]
     fn reads_recent_files() {

@@ -55,7 +55,7 @@ Made for 64-bit Windows 11.
 
 **How do I get my normal desktop back?** Right-click the Screens tray icon and choose **Quit and restore Windows**. If the taskbar is ever missing, press Ctrl+Alt+T.
 
-**Does it send anything anywhere?** Screens itself sends nothing. Your settings, recent files and game list are read on your PC and stay there. Its windows are drawn by Microsoft's WebView2, which is part of Windows 11.
+**Does it send anything anywhere?** Screens itself sends nothing. Your settings, recent files and game list are read on your PC and stay there. Its windows are drawn by Microsoft's WebView2, which is part of Windows 11. See the [privacy policy](PRIVACY.md).
 
 **What is missing?** It works on the main screen only and does not show other apps' tray icons.
 

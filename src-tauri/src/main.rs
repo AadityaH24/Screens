@@ -155,8 +155,9 @@ fn ready(app: AppHandle, w: WebviewWindow) {
     }
 }
 
+fn app_data(app: &AppHandle) -> PathBuf { app.path().app_config_dir().unwrap_or_else(|_| std::env::temp_dir().join("screens")) }
 fn dir(app: &AppHandle) -> PathBuf {
-    let d = app.path().app_config_dir().unwrap_or_else(|_| std::env::temp_dir().join("screens"));
+    let d = win::package_folder().unwrap_or_else(|| app_data(app));
     let _ = fs::create_dir_all(&d);
     d
 }
@@ -300,17 +301,25 @@ fn load(app: AppHandle) -> Value { json!({ "config": read_config(&app), "pins": 
 #[tauri::command]
 fn save(app: AppHandle, config: Value) -> Result<(), String> {
     let old = read_config(&app);
-    // Write beside the file, then swap, so that a crash cannot leave half a config.
-    let (f, t) = (dir(&app).join("config.json"), dir(&app).join("config.tmp"));
-    fs::write(&t, serde_json::to_vec_pretty(&config).unwrap_or_default()).and_then(|_| fs::rename(&t, &f)).map_err(|e| format!("Could not save settings: {e}"))?;
+    write_config(&app, &config)?;
+    tell_all(&app, "config", config.clone());
     apply(&app, &old, &config);
-    tell_all(&app, "config", config);
     Ok(())
+}
+/// Write beside the file, then swap, so that a crash cannot leave half a config.
+fn write_config(app: &AppHandle, config: &Value) -> Result<(), String> {
+    let (f, t) = (dir(app).join("config.json"), dir(app).join("config.tmp"));
+    fs::write(&t, serde_json::to_vec_pretty(config).unwrap_or_default()).and_then(|_| fs::rename(&t, &f)).map_err(|e| format!("Could not save settings: {e}"))
 }
 fn apply(app: &AppHandle, old: &Value, new: &Value) {
     let on = |v: &Value, k: &str| v[k].as_bool().unwrap_or(false);
     taskbar(app, on(new, "hideTaskbar"));
-    if on(old, "autostart") != on(new, "autostart") { win::autostart(on(new, "autostart")); }
+    if on(old, "autostart") != on(new, "autostart") && !win::autostart(on(new, "autostart")) && on(new, "autostart") {
+        let _ = app.emit_to("studio", "notice", "Windows did not let Screens start by itself. Turn it on in Task Manager, under Startup apps.");
+        let mut c = new.clone();
+        c["autostart"] = json!(false);
+        if write_config(app, &c).is_ok() { tell_all(app, "config", c); }
+    }
     if on(old, "wallpaper") && !on(new, "wallpaper") { restore_wallpaper(app); }
     living(app, on(new, "live"));
     extras(app, new);
@@ -645,8 +654,10 @@ fn watch(app: AppHandle) {
 }
 
 /// Writes down what the Windows calls return. Opens Notepad and hides the taskbar for a moment.
-fn selftest() {
+fn selftest(file: &str) {
     win::com_init();
+    // Turned on and off again, but only if it was off.
+    let startup = (win::starts_with_windows() == Some(false)).then(|| { let on = win::autostart(true); let is = win::starts_with_windows(); win::autostart(false); json!([on, is, win::starts_with_windows()]) });
     let (tx, rx) = mpsc::channel();
     let t = tx.clone();
     thread::spawn(move || win::listen(t));
@@ -664,22 +675,22 @@ fn selftest() {
     let hidden = win::visible_taskbar_rect().is_none();
     win::restore_taskbar(state);
     let (wins, cover) = win::windows_open(&mut Default::default());
-    let r = json!({ "shelves": shelves::load(), "apps": shelves::apps().len(), "desktop": win::desktop_test(), "events": events, "stats": win::stats(&mut cpu, 0, true), "taskbar_state": state, "hidden": hidden, "state_after": win::taskbar_state(), "windows": wins, "pins": win::taskbar_pins(),
+    let r = json!({ "packaged": win::packaged(), "package_folder": win::package_folder(), "starts_with_windows": startup, "at_sign_in": win::started_at_sign_in(), "shelves": shelves::load(), "apps": shelves::apps().len(), "desktop": win::desktop_test(), "events": events, "stats": win::stats(&mut cpu, 0, true), "taskbar_state": state, "hidden": hidden, "state_after": win::taskbar_state(), "windows": wins, "pins": win::taskbar_pins(),
         "explorer_icon_bytes": win::icon_png(r"C:\Windows\explorer.exe").map(|b| b.len()), "media": win::MediaWatch::new(tx).ok().and_then(|m| m.read(None)).is_some(), "wallpaper": win::wallpaper(), "cover": cover, "pointer": win::pointer() });
-    let _ = fs::write("screens-selftest.json", serde_json::to_vec_pretty(&r).unwrap());
+    let _ = fs::write(file, serde_json::to_vec_pretty(&r).unwrap());
 }
 
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     match a.get(1).map(String::as_str) {
         Some("--watchdog") => return win::watchdog(a.get(2).and_then(|x| x.parse().ok()).unwrap_or(0), a.get(3).and_then(|x| x.parse().ok()).unwrap_or(0)),
-        Some("--selftest") => return selftest(),
+        Some("--selftest") => return selftest(a.get(2).map_or("screens-selftest.json", String::as_str)),
         _ => {}
     }
     if win::old_app_running() {
         return win::message("Facet, the earlier version of Screens, is still running. Quit it from its icon near the clock, then open Screens again. If your taskbar is hidden, press Ctrl+Alt+T first.");
     }
-    let quiet = a.iter().any(|x| x == "--quiet");
+    let quiet = a.iter().any(|x| x == "--quiet") || win::started_at_sign_in();
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| open_studio(app)))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
@@ -696,7 +707,18 @@ fn main() {
         .setup(move |app| {
             let h = app.handle().clone();
             let d = dir(&h);
-            if bring_settings(&d.with_file_name("app.facet.desktop"), &d) && read_config(&h)["autostart"] == true { win::autostart(true); }
+            let old = app_data(&h);
+            // A Store package starts from the settings of the downloaded version, if there was one.
+            let moved = (win::packaged() && bring_settings(&old, &d)) || bring_settings(&old.with_file_name("app.facet.desktop"), &d);
+            if moved && !win::packaged() && read_config(&h)["autostart"] == true { win::autostart(true); }
+            if let Some(on) = win::starts_with_windows() {
+                let mut c = read_config(&h);
+                if c.is_object() && c["autostart"].as_bool().unwrap_or(false) != on { c["autostart"] = json!(on); let _ = write_config(&h, &c); }
+            }
+            if let Some(w) = app.get_webview_window("bar") {
+                let h = h.clone();
+                win::on_leave(hwnd(&w), move |only_us| if only_us { undo_everything(&h) } else { taskbar(&h, false) });
+            }
             for l in ["bar", "dock"] { if let Some(w) = app.get_webview_window(l) { win::never_activate(hwnd(&w)); } }
             let item = |id: &str, t: &str| MenuItem::with_id(app, id, t, true, None::<&str>);
             let menu = Menu::with_items(app, &[&item("studio", "Choose a style")?, &item("next", "Next style")?, &item("taskbar", "Windows taskbar on or off")?, &item("parts", "Bar and dock on or off")?, &item("quit", "Quit and restore Windows")?])?;
