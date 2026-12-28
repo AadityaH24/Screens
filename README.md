@@ -65,4 +65,8 @@ Made for 64-bit Windows 11.
 
 See [BUILDING.md](BUILDING.md). Screens is made with [Tauri 2](https://tauri.app): plain HTML, CSS and JavaScript in `ui/`, and Rust in `src-tauri/`.
 
-The fonts are from [Fontsource](https://fontsource.org) under the SIL Open Font License.
+## License
+
+Copyright (C) 2026 AadityaH24. Screens is free software under the [GNU General Public License, version 3](LICENSE). You may use, study, share and change it. If you share a changed version, it has to be open source under the same license. It comes with no warranty.
+
+The fonts in `ui/fonts` are from [Fontsource](https://fontsource.org) and keep their own license, the SIL Open Font License.

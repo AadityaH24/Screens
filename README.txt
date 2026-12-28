@@ -34,3 +34,7 @@ If the taskbar is ever missing: open Task Manager (Ctrl Shift Esc), right-click 
 
 LIMITS IN THIS BUILD
 Main screen only. Other apps' tray icons are not shown; press Ctrl Alt T to reach them.
+
+LICENSE
+Copyright (C) 2026 AadityaH24. Free software under the GNU General Public License, version 3, with no warranty. Code and license: https://github.com/AadityaH24/Screens
+The fonts keep their own licenses, in the licenses folder.

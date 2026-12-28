@@ -2,6 +2,7 @@
 name = "screens"
 version = "0.5.0"
 edition = "2021"
+license = "GPL-3.0-only"
 description = "Switchable desktop styles for Windows"
 
 [build-dependencies]
