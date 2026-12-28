@@ -2,7 +2,7 @@ name: Store package
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, store-test]
     paths: [src-tauri/**, ui/**, store/**, .github/workflows/store.yml]
 permissions:
   contents: read

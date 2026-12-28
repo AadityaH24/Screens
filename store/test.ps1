@@ -46,7 +46,11 @@ Get-ChildItem $data | Select-Object Name, Length | Format-Table | Out-String | W
 if ($was -eq $true) { Check 'hides the taskbar' ((Bar) -eq $false) }
 
 # Removing it while it runs closes it the way a Store update does.
-Remove-AppxPackage $p.PackageFullName; Start-Sleep 6; Shot 'removed'
+function State($n) { Write-Host "$n bar=$(Bar) procs=$((Get-CimInstance Win32_Process -Filter "name='screens.exe'" | ForEach-Object { "$($_.ProcessId):$($_.CommandLine)" }) -join ' | ')" }
+State 'before'
+$job = Start-Job { param($n) Remove-AppxPackage $n } -ArgumentList $p.PackageFullName
+1..16 | ForEach-Object { Start-Sleep -Milliseconds 500; State $_ }
+Receive-Job $job; Shot 'removed'
 Check 'closes when removed' (-not (Get-Process screens -ErrorAction SilentlyContinue))
 if ($was -eq $true) { Check 'taskbar is back after removal' ((Bar) -eq $true) }
 if ($fail) { throw "Failed: $($fail -join '; ')" }

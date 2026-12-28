@@ -739,6 +739,22 @@ pub fn on_leave(hwnd: HWND, f: impl Fn(bool) + Send + Sync + 'static) {
     }
 }
 
+/// Start a program with a given say in whether it belongs to the package.
+pub fn spawn_policy(line: &str, policy: Option<u32>) -> std::result::Result<u32, String> {
+    unsafe {
+        let mut n = 0;
+        let _ = InitializeProcThreadAttributeList(None, 1, None, &mut n);
+        let mut buf = vec![0u64; n / 8 + 1];
+        let list = LPPROC_THREAD_ATTRIBUTE_LIST(buf.as_mut_ptr() as _);
+        InitializeProcThreadAttributeList(Some(list), 1, None, &mut n).map_err(|e| e.to_string())?;
+        let p = policy.unwrap_or(0);
+        if policy.is_some() { UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_DESKTOP_APP_POLICY as usize, Some(&p as *const _ as _), 4, None, None).map_err(|e| e.to_string())?; }
+        let mut s = STARTUPINFOEXW::default(); s.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32; s.lpAttributeList = list;
+        let mut l = wide(line); let mut i = PROCESS_INFORMATION::default();
+        CreateProcessW(None, Some(PWSTR(l.as_mut_ptr())), None, None, false, EXTENDED_STARTUPINFO_PRESENT, None, None, &s.StartupInfo, &mut i).map_err(|e| e.to_string())?;
+        WaitForSingleObject(i.hProcess, 8000); let mut c = 9; let _ = GetExitCodeProcess(i.hProcess, &mut c); Ok(c)
+    }
+}
 /// Returns whether Windows accepted it.
 pub fn autostart(on: bool) -> bool {
     if packaged() { return package_autostart(on); }
