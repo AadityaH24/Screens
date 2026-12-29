@@ -6,8 +6,12 @@ const sim = !T || label == 'studio';
 const call = (c, a) => T.core.invoke(c, a).catch(e => { say(String(e)); throw e; });
 const quiet = p => p?.catch?.(() => {});
 let cfg = { ...DEFAULTS }, st = demoState(), t0;
-const say = m => { const s = document.getElementById('say'); if (s) { s.textContent = m; clearTimeout(t0); t0 = setTimeout(() => s.textContent = '', 5000); } };
-const all = () => [...PRESETS, ...cfg.saved];
+// A short message, with a button when there is something to take back or confirm.
+const say = (m, text, act) => {
+  const s = document.getElementById('say'); if (!s) return; s.textContent = m; clearTimeout(t0); t0 = setTimeout(() => s.textContent = '', text ? 9000 : 5000);
+  if (text) { const b = document.createElement('button'); b.className = 'ui'; b.textContent = text; b.onclick = act; s.append(b); }
+};
+const mine = () => [...PRESETS, ...cfg.saved], all = () => [...mine(), ...(cfg.lastMix ? [cfg.lastMix] : [])];
 
 // ---------- settings ----------
 async function set(patch) {
@@ -16,8 +20,28 @@ async function set(patch) {
   else { try { localStorage.setItem('screens', JSON.stringify(cfg)); } catch {} }
   show(); return true;
 }
-const use = p => set(COMPOSE.use(cfg, p));
-const step = d => { const v = all(), i = v.findIndex(p => p.name == cfg.name); use(v[(i + d + v.length) % v.length]); };
+async function use(p) {
+  const n = p == cfg.lastMix ? COMPOSE.again(cfg) : COMPOSE.use(cfg, p), was = Object.fromEntries(Object.keys(n).map(k => [k, cfg[k]]));
+  if (await set(n)) say(`${p.name} is on.`, 'Undo', async () => { if (await set(was)) say('Back to how it was.'); });
+}
+// An unsaved mix has no place in the list, so going back from it starts at the end.
+const step = d => { const v = all(), i = v.findIndex(p => p.name == cfg.name); use(v[i < 0 ? d > 0 ? 0 : v.length - 1 : (i + d + v.length) % v.length]); };
+// Glass shows the wallpaper, so its letters are dark on a pale one. Works from any picture's address.
+const inks = new Map();
+function pale(u) {
+  if (!inks.has(u)) {
+    if (inks.size > 60) inks.clear();
+    inks.set(u, (async () => {
+      const i = new Image(), c = document.createElement('canvas'); i.src = u; try { await i.decode(); } catch { return false; } c.width = c.height = 16; const x = c.getContext('2d'); x.drawImage(i, 0, 0, 16, 16);
+      const d = x.getImageData(0, 0, 16, 16).data, lin = v => v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4; let s = 0;
+      // The panel lays 18% white over the picture. Dark and white letters read equally well at a brightness of about 0.21.
+      for (let k = 0; k < d.length; k += 4) s += [.2126, .7152, .0722].reduce((a, w, j) => a + w * lin((d[k + j] * .82 + 46) / 255), 0);
+      return s / 256 > .21;
+    })());
+  }
+  return inks.get(u);
+}
+async function ink(el, u) { el._ink = u; const p = u ? await pale(u) : false; if (el._ink == u) el.classList.toggle('pale', p); }
 
 // ---------- what buttons in the bar, dock and island do ----------
 function openApp(key, shift) {
@@ -95,7 +119,7 @@ function paper() {
 async function part() {
   document.body.className = 'solid'; wire(root);
   let bk = '';
-  const back = async () => { const u = await quiet(call('backdrop')); bk = u ? `url(${u})` : ''; bk && document.body.style.setProperty('--bk', bk); };
+  const back = async () => { const u = await quiet(call('backdrop')); bk = u ? `url(${u})` : ''; bk && document.body.style.setProperty('--bk', bk); ink(document.body, u); };
   show = () => { draw(root, label, cfg, st); hitRO.disconnect(); root.querySelectorAll('.p').forEach(e => hitRO.observe(e)); root.classList.add('away'); fit(); };
   refresh = () => fillIn(root, cfg, st);
   const on = (e, f) => T.event.listen(e, x => f(x.payload));
@@ -144,22 +168,22 @@ async function wallPage() {
 // ---------- shelves: one window lying on the desktop, under every other window ----------
 async function pictures(c = cfg) {
   let got = false;
-  for (const k in SHELF_NAMES) for (const a of listOf(k, c, st).slice(0, 8)) if (!a.g && !(a.target in st.icons)) { st.icons[a.target] = null; const u = await quiet(T.core.invoke(/^(steam|com\.epicgames\.launcher):/.test(a.target) ? 'cover' : 'icon', { target: a.target })); if (u) { st.icons[a.target] = u; got = true; } }
+  for (const k in SHELF_NAMES) for (const a of listOf(k, c, st).slice(0, wide.has(k) ? WIDE : 8)) if (!a.g && !(a.target in st.icons)) { st.icons[a.target] = null; const u = await quiet(T.core.invoke(/^(steam|com\.epicgames\.launcher):/.test(a.target) ? 'cover' : 'icon', { target: a.target })); if (u) { st.icons[a.target] = u; got = true; } }
   return got;
 }
 const edited = (c, k, f) => { const v = f(listOf(k, c, st).map(({ name, target, g, art }) => ({ name, target, ...(g && { g }), ...(art && { art }) }))); return { lists: { ...c.lists, [k]: v } }; };
 const edit = (k, f) => set(edited(cfg, k, f));
 async function shelfMenu(el) {
-  const it = el?.closest('.it'), go = (text, action) => ({ text, action }), k = it?.dataset.k, t = it?.dataset.go;
+  const it = el?.closest('.it[data-go]'), go = (text, action) => ({ text, action }), k = it?.dataset.k, t = it?.dataset.go;
   const v = it ? [go('Open', () => quiet(call('launch', { target: t }))), ...(/^[a-z]:\\|^\\\\/i.test(t) ? [go('Show in folder', () => quiet(call('reveal', { target: t })))] : []), ...(k != 'recent' ? [go('Take off this shelf', () => edit(k, l => l.filter(a => a.target != t)))] : [])] : [];
   (await T.menu.Menu.new({ items: [...v, go('Put shelves back in place', () => set({ spots: {} })), go('Edit shelves', () => quiet(studioAt('custom/shelves')))] })).popup();
 }
 function wireShelves(el, open) {
-  el.addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; if (b.dataset.tab) { tabNow = b.dataset.tab; el._redraw(); } else if (b.dataset.go) open(b.dataset.go); else if (b.dataset.act) quiet(ACT[b.dataset.act]()); });
+  el.addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; if (b.dataset.tab) { tabNow = b.dataset.tab; el._redraw(); } else if (b.dataset.more) { const k = b.dataset.more; if (!wide.delete(k)) wide.add(k); el._redraw(); el.querySelector(`[data-more=${k}]`)?.focus(); if (T) pictures(sim ? view() : cfg).then(got => got && el._redraw()); } else if (b.dataset.go) open(b.dataset.go); else if (b.dataset.act) quiet(ACT[b.dataset.act]()); });
 }
 async function shelfPage() {
   document.body.className = 'solid'; const el = root, on = (e, f) => T.event.listen(e, x => f(x.payload));
-  const back = async () => { const u = await quiet(call('backdrop')); if (u) document.body.style.setProperty('--bk', `url(${u})`); };
+  const back = async () => { const u = await quiet(call('backdrop')); if (u) document.body.style.setProperty('--bk', `url(${u})`); ink(document.body, u); };
   const solid = f => { sent = f ? '' : sent; const v = [...el.children].map(e => { const r = e.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(Math.round); }), k = JSON.stringify(v); if (k != sent) { sent = k; quiet(call('hits', { rects: v })); } };
   show = el._redraw = () => { drawShelves(el, cfg, st); el.classList.toggle('solid', true); solid(); };
   const seat = async () => { const pos = await quiet(call('place', { width: 1, height: 1, anchor: 'desk', reserve: 0 })); if (pos) { const z = el.style, set = () => { z.setProperty('--bx', -pos[0] + 'px'); z.setProperty('--by', -pos[1] + 'px'); z.setProperty('--bw', pos[2] + 'px'); z.setProperty('--bh', pos[3] + 'px'); }; const d = show; show = el._redraw = () => { d(); set(); }; } show(); };
@@ -177,7 +201,7 @@ async function shelfPage() {
 async function petPage() {
   document.body.className = 'solid yd'; root.className = 'yard'; const on = (e, f) => T.event.listen(e, x => f(x.payload)), W = new PETS.World(root, { onhits: v => quiet(call('hits', { rects: v })) }); let wall;
   const fitW = () => W.size(innerWidth, innerHeight), feel = () => { W.music = !!st.media?.playing; W.tired = st.stats.battery != null && st.stats.battery <= 20 && !st.stats.charging; W.idle = !!st.stats.away; };
-  show = () => { fitW(); W.scale = cfg.size * cfg.petSize; W.set(cfg.pets || []); };
+  show = () => { fitW(); W.scale = cfg.size * cfg.petSize; W.set(cfg.share ? [] : cfg.pets || []); };
   const does = w => { const o = W.pets[Math.random() * W.pets.length | 0]; if (w == 'ball' || w == 'treat') W.toy(w); else o?.[w]?.(); };
   W.menu = async o => { const go = (text, action) => ({ text, action }), pet = o instanceof PETS.Pet; (await T.menu.Menu.new({ items: [go('Throw a ball', () => W.toy('ball')), go('Give a treat', () => W.toy('treat')), ...(pet ? [go('Do a trick', () => o.trick()), go(o.s == 'sleep' ? 'Wake up' : 'Take a nap', () => o.nap())] : [go('Put the toy away', () => W.clear(o.kind))]), go('Choose pets', () => quiet(studioAt('custom/pets'))), ...(pet ? [go(`Put ${o.d.name} away`, () => { const v = cfg.pets.filter(i => i != o.id); set({ pets: v, ...(!v.length && { petOn: false }) }); })] : [])] })).popup(); };
   await on('config', c => { cfg = fill(c); show(); }); await on('stats', s => { st.stats = s; feel(); }); await on('media', m => { st.media = m; feel(); }); await on('ground', v => { W.ground = v; }); await on('gaze', v => { if (!W.things.some(p => p.held || p.s == 'held')) W.gaze = v; }); await on('play', does);
@@ -190,7 +214,7 @@ async function petPage() {
 const still = matchMedia('(prefers-reduced-motion:reduce)');
 let hero, heroSeen = true, hov;
 // A picture for a card: the living scene when those are on, or the still wallpaper.
-function pic(s, c) { s.style.backgroundImage = `url(${wall(COMPOSE.of(c, 'wall').skin, 640, 400)})`; if (c.live) LIVE.still(COMPOSE.scene(c), COMPOSE.inScene(c)).then(u => u && (s.style.backgroundImage = `url(${u})`)); }
+function pic(s, c) { const put = u => { s.style.backgroundImage = `url(${u})`; ink(s, u); }; put(wall(COMPOSE.of(c, 'wall').skin, 640, 400)); if (c.live) LIVE.still(COMPOSE.scene(c), COMPOSE.inScene(c)).then(u => u && put(u)); }
 let show = () => {}, refresh = () => {}, ring = false, win = null, big;
 const ro = new ResizeObserver(es => es.forEach(e => size(e.target)));
 function size(s) { const w = s.clientWidth, v = +s.dataset.w, d = s.querySelector(':scope>.desk'); if (!w || !d) return; const z = w / v; d.style.cssText = `width:${v}px;height:${s.clientHeight / z}px;transform:scale(${z})`; }
@@ -201,8 +225,8 @@ function desk(s, c, state, w, ringOn) {
   for (const p of [...(c.off ? [] : ['bar', 'dock']), ...(ringOn ? ['orbit'] : [])]) { const e = document.createElement('div'); draw(e, p, c, state); d.append(e); }
   s.replaceChildren(...(s == big && c.live && hero ? [hero.canvas, d] : [d])); ro.observe(s); size(s);
   if (sh) { sh._redraw = () => drawShelves(sh, c, state); sh._redraw(); if (s == big) { wireShelves(sh, () => say('On your desktop, this opens it.')); dragShelves(sh, { zoom: () => zoomOf(s), size: () => c.size, done: (k, v) => change({ spots: { ...c.spots, [k]: v } }) }); } }
-  if (s == big) { d.append(yard.host); yard.size(d.clientWidth, d.clientHeight); yard.scale = c.size * c.petSize; yard.set(c.petOn ? c.pets : []); const f = d.querySelector('.dk,.tb'), z = zoomOf(s), b = d.getBoundingClientRect(), r = f?.getBoundingClientRect(); yard.ground = r ? [[(r.x - b.x) / z, (r.y - b.y) / z, r.width / z]] : []; if (still.matches) for (let i = 0; i < 40; i++) yard.step(.05); }
-  else if (c.petOn && c.pets?.length) { const k = document.createElement('canvas'), z = 200 * c.size; k.width = k.height = 200; k.style.cssText = `position:absolute;width:${z}px;height:${z}px;left:9%;bottom:${-24 * c.size + (COMPOSE.on(c, 'dock') && COMPOSE.shape(c, 'dock') == 'taskbar' ? 44 : 0)}px`; d.append(k); const q = PETS.pose(k, c.pets[0]); document.fonts.ready.then(() => q.step(.02)); }
+  if (s == big) { d.append(yard.host); yard.size(d.clientWidth, d.clientHeight); yard.scale = c.size * c.petSize; yard.set(c.petOn && !c.share ? c.pets : []); const f = d.querySelector('.dk,.tb'), z = zoomOf(s), b = d.getBoundingClientRect(), r = f?.getBoundingClientRect(); yard.ground = r ? [[(r.x - b.x) / z, (r.y - b.y) / z, r.width / z]] : []; if (still.matches) for (let i = 0; i < 40; i++) yard.step(.05); }
+  else if (c.petOn && !c.share && c.pets?.length) { const k = document.createElement('canvas'), z = 200 * c.size; k.width = k.height = 200; k.style.cssText = `position:absolute;width:${z}px;height:${z}px;left:9%;bottom:${-24 * c.size + (COMPOSE.on(c, 'dock') && COMPOSE.shape(c, 'dock') == 'taskbar' ? 44 : 0)}px`; d.append(k); const q = PETS.pose(k, c.pets[0]); document.fonts.ready.then(() => q.step(.02)); }
 }
 const zoomOf = s => s.clientWidth / +s.dataset.w;
 let yard;
@@ -223,12 +247,16 @@ let goTab = () => {};
 // style that is switched meanwhile (a shortcut, say) does not change it. Lists and shelf places join it only once they are edited.
 const DRAFT = ['name', 'layout', 'skin', 'accent', 'size', 'round', 'off', 'topOn', 'dockOn', 'parts', 'solid', 'tint', 'h24', 'wallpaper', 'live', 'scene', 'clock', 'clockFree', 'clockSize', 'shelf', 'place', 'shelfOn', 'shelves', 'pets', 'petOn', 'petSize'];
 let draft = null, mixing = false;
+// Changes that wait for Apply are kept when the window closes.
+const DRAFTKEY = 'screens-draft';
+const stash = () => { try { draft ? localStorage.setItem(DRAFTKEY, JSON.stringify(draft)) : localStorage.removeItem(DRAFTKEY); } catch {} };
 const view = () => mixing && draft ? { ...cfg, ...draft } : cfg;
 function change(patch) {
   if (!mixing) return set(patch);
   draft = { ...(draft || Object.fromEntries(DRAFT.map(k => [k, cfg[k]]))), ...patch };
   // Back to what is already on the desktop: nothing left to apply.
   if (Object.keys(draft).every(k => k == 'name' || JSON.stringify(draft[k]) == JSON.stringify(cfg[k]))) draft = null;
+  stash();
   show();
 }
 function studio() {
@@ -257,21 +285,21 @@ function studio() {
   r.innerHTML = `<div class="band hero" id="top"><div class="head"><div><h1 id="nm"></h1><p id="sub"></p></div><div class="acts" id="step"><button class="ui" id="pv">Previous</button><button class="ui main" id="nx">Next style</button></div></div></div>
   ${tabs(TABS, '', 'Style window', 'tabs')}
   <div class="band show" id="show"><div class="stage big" id="big" role="group" aria-label="Preview"></div><p>Preview with sample apps. Point at the island, click icons, drag shelves and pick up pets.</p></div>
-  ${panel('presets', '<div class="gal" id="gal"></div>')}
+  ${panel('presets', `<div class="sws">${sw('sw-live', 'Bring each preset’s wallpaper')}${T ? sw('sw-tb', 'Windows taskbar') : ''}${sw('sw-share', 'Share mode: hide recent files, titles and pets')}</div><div class="gal" id="gal"></div>`)}
   ${panel('custom', `${tabs(PARTS, 'custom/', 'Parts of the desktop', 'tabs parts')}${Object.entries(custom).map(([k, v]) => panel(k, v)).join('')}
   <div class="keep"><div><form class="acts" id="sv"><input type="text" id="svn" maxlength="30" placeholder="Name your preset" aria-label="Preset name"><button class="ui">Save preset</button></form><div class="acts"><span id="dirty" role="status"></span><button class="ui" id="undo">Undo changes</button><button class="ui main" id="apply">Apply</button></div></div></div>`, '')}
-  ${panel('settings', `${T ? `<div class="sws">${sw('sw-tb', 'Windows taskbar')}</div>${tog('autostart')}` : ''}<section><h2>Shortcuts${T ? '' : ' in the Windows app'}</h2><dl class="keys"><dt>Ctrl Alt →</dt><dd>Next style. Use ← for the previous one.</dd><dt>Ctrl Alt Space</dt><dd>Open the app ring at your pointer, in any layout.</dd><dt>Ctrl Alt S</dt><dd>Open this window.</dd><dt>Ctrl Alt T</dt><dd>Turn the Windows taskbar on or off.</dd><dt>Ctrl Alt B</dt><dd>Turn the bar and dock on or off.</dd></dl></section>${T ? '<section><button class="ui" id="qt">Quit and restore Windows</button></section>' : ''}`)}<div id="say" role="status"></div>`;
+  ${panel('settings', `${T ? tog('autostart') : ''}<section><h2>Shortcuts${T ? '' : ' in the Windows app'}</h2><dl class="keys"><dt>Ctrl Alt →</dt><dd>Next style. Use ← for the previous one.</dd><dt>Ctrl Alt Space</dt><dd>Open the app ring at your pointer, in any layout.</dd><dt>Ctrl Alt S</dt><dd>Open this window.</dd><dt>Ctrl Alt T</dt><dd>Turn the Windows taskbar on or off.</dd><dt>Ctrl Alt B</dt><dd>Turn the bar and dock on or off.</dd><dt>Ctrl Alt H</dt><dd>Turn share mode on or off, before others see your screen.</dd></dl></section>${T ? '<section><button class="ui" id="qt">Quit and restore Windows</button></section>' : ''}`)}<div id="say" role="status"></div>`;
   const $ = i => document.getElementById(i); big = $('big'); wire(big);
   const demo = demoState(); demo.media.playing = false;
-  MIXER.wire(r, { view, all, change });
+  MIXER.wire(r, { view, all: mine, change });
   const mixed = c => c.parts?.top || c.parts?.dock;
   let savedKey;
   const cards = () => {
     // Cards are drawn to size, so they wait until their tab is open.
     if ($('pn-presets').hidden) return;
-    const k = JSON.stringify([cfg.saved, cfg.kept, COMPOSE.FLAGS.map(k => cfg[k]), (cfg.topOn && cfg.dockOn) || [COMPOSE.shape(cfg, 'top'), COMPOSE.shape(cfg, 'dock')]]); if (k == savedKey) return; savedKey = k;
-    $('gal').innerHTML = all().map((p, i) => `<div class="cell"><button class="card" data-i="${i}"><span class="stage" style="display:block" aria-hidden="true" inert></span><b>${esc(p.name)}</b><small>${mixed(p) ? 'Your own parts' : `${LAYOUTS[p.layout][0]}, ${SKINS[p.skin][0]}`}</small></button>${i >= PRESETS.length ? `<button class="ui del" data-del="${i - PRESETS.length}" aria-label="Delete ${esc(p.name)}">Delete</button>` : ''}</div>`).join('');
-    document.querySelectorAll('#gal .stage').forEach((s, i) => { const p = all()[i], c = { ...cfg, ...COMPOSE.use(cfg, p), off: false, size: 1, petSize: 1, clockSize: 1, tint: false }; desk(s, c, demo, c.shelfOn || COMPOSE.loose(c) ? 1120 : 760, COMPOSE.on(c, 'top') && COMPOSE.shape(c, 'top') == 'orbit' && !c.live); });
+    const k = JSON.stringify([cfg.saved, cfg.share, cfg.lastMix, cfg.kept, COMPOSE.FLAGS.map(k => cfg[k]), (cfg.topOn && cfg.dockOn) || [COMPOSE.shape(cfg, 'top'), COMPOSE.shape(cfg, 'dock')]]); if (k == savedKey) return; savedKey = k;
+    $('gal').innerHTML = all().map((p, i) => `<div class="cell"><button class="card" data-i="${i}"><span class="stage" style="display:block" aria-hidden="true" inert></span><b>${esc(p.name)}</b><small>${p == cfg.lastMix ? 'Not saved. Kept until your next mix.' : mixed(p) ? 'Your own parts' : `${LAYOUTS[p.layout][0]}, ${SKINS[p.skin][0]}`}</small></button>${i >= PRESETS.length && p != cfg.lastMix ? `<button class="ui del" data-del="${i - PRESETS.length}" aria-label="Delete ${esc(p.name)}">Delete</button>` : ''}</div>`).join('');
+    document.querySelectorAll('#gal .stage').forEach((s, i) => { const p = all()[i], c = { ...cfg, ...COMPOSE.use(cfg, p), spots: p.spots || {}, off: false, size: 1, petSize: 1, clockSize: 1, tint: false }; desk(s, c, demo, c.shelfOn || COMPOSE.loose(c) ? 1120 : 760, COMPOSE.on(c, 'top') && COMPOSE.shape(c, 'top') == 'orbit' && !c.live); });
   };
   $('lay').innerHTML = Object.entries(LAYOUTS).map(([k, [a, b]]) => `<button class="ui" data-l="${k}">${a}<small>${b}</small></button>`).join('');
   $('sks').innerHTML = Object.entries(SKINS).map(([k, [a]]) => `<button class="sw" data-s="${k}"><i style="background-image:url(${wall(k, 640, 400)})"></i>${a}</button>`).join('');
@@ -314,14 +342,14 @@ function studio() {
   let was = '';
   show = keep => {
     const c = view(); LIVE.h24 = c.h24; cards(); $('nm').textContent = c.name || 'Your mix'; $('sub').textContent = (mixed(c) ? 'Your own parts.' : `${LAYOUTS[c.layout][0]} with ${SKINS[c.skin][0]}. ${LAYOUTS[c.layout][1]}.`) + (c.live ? ` Wallpaper: ${SCENES[COMPOSE.scene(c)].name}.` : '');
-    document.querySelectorAll('[data-scene]').forEach(b => b.setAttribute('aria-pressed', c.live && b.dataset.scene == COMPOSE.scene(c))); $('cz').value = c.clockSize; $('czv').textContent = Math.round(c.clockSize * 100) + '%'; $('auto').disabled = !c.scene && !c.parts?.wall; MIXER.show(r, c, all());
+    document.querySelectorAll('[data-scene]').forEach(b => b.setAttribute('aria-pressed', c.live && b.dataset.scene == COMPOSE.scene(c))); $('cz').value = c.clockSize; $('czv').textContent = Math.round(c.clockSize * 100) + '%'; $('auto').disabled = !c.scene && !c.parts?.wall; MIXER.show(r, c, mine());
     for (const [a, v] of [['shelf', c.shelf], ['place', c.place]]) document.querySelectorAll(`button[data-${a}]`).forEach(b => b.setAttribute('aria-pressed', b.dataset[a] == v)); document.querySelectorAll('[data-pet]').forEach(b => b.matches('.card') && b.setAttribute('aria-pressed', c.petOn && c.pets.includes(b.dataset.pet))); $('pz').value = c.petSize; $('pzv').textContent = Math.round(c.petSize * 100) + '%'; { const k = JSON.stringify([c.lists, st.shelves]); if (k != lists.was) { lists.was = k; lists(); if (T) pictures(c).then(got => got && show(true)); } }
     marks(); $('dirty').textContent = draft ? 'Not applied yet' : 'No changes to apply'; $('undo').hidden = !draft; $('apply').disabled = !draft;
     document.querySelectorAll('[data-l]').forEach(b => b.setAttribute('aria-pressed', b.dataset.l == c.layout)); document.querySelectorAll('[data-s]').forEach(b => b.setAttribute('aria-pressed', b.dataset.s == c.skin));
     $('ac').value = c.accent || SKINS[c.skin][1]; $('sz').value = c.size; $('rd').value = c.round; $('szv').textContent = Math.round(c.size * 100) + '%'; $('rdv').textContent = Math.round(c.round * 100) + '%';
     document.querySelectorAll('[data-k]').forEach(i => i.checked = !!c[i.dataset.k]);
-    for (const [i, on] of [['sw-tb', !cfg.hideTaskbar], ...Object.keys(SHELF_NAMES).map(k => ['sw-s-' + k, c.shelves[k]])]) { const b = $(i); if (b) { b.setAttribute('aria-checked', !!on); b.lastChild.textContent = on ? 'On' : 'Off'; } }
-    if (!$('show').hidden) { const top = COMPOSE.of(c, 'top'), key = top.layout + top.skin + c.topOn; if (was != key) { ring = COMPOSE.on(c, 'top') && top.layout == 'orbit' && keep !== true && !c.live; was = key; } const w = innerWidth < 600 ? 640 : c.shelfOn || COMPOSE.loose(c) ? 1360 : 1120; big.style.aspectRatio = w == 640 ? '1' : '16/9'; desk(big, c, st, w, ring && !c.off); if (!c.live && ring === false && keep !== true) big.querySelector('.isl')?.classList.add('open'); big.style.backgroundImage = `url(${own && !c.wallpaper && !c.live ? own : wall(COMPOSE.of(c, 'wall').skin)})`; if (hero) { hero.clock = COMPOSE.inScene(c); hero.size = c.clockSize; if (c.live) { hero.show(COMPOSE.scene(c)); hero.draw(); } hero.play(heroSeen && view().live && !still.matches); } if (win) { const f = document.createElement('div'); f.className = 'fake'; f.innerHTML = '<b></b><p>Sample window. Click its icon again to close it.</p>'; f.firstChild.textContent = win; big.querySelector('.desk').prepend(f); } }
+    for (const [i, on] of [['sw-tb', !cfg.hideTaskbar], ['sw-live', cfg.live], ['sw-share', cfg.share], ...Object.keys(SHELF_NAMES).map(k => ['sw-s-' + k, c.shelves[k]])]) { const b = $(i); if (b) { b.setAttribute('aria-checked', !!on); b.lastChild.textContent = on ? 'On' : 'Off'; } }
+    if (!$('show').hidden) { const top = COMPOSE.of(c, 'top'), key = top.layout + top.skin + c.topOn; if (was != key) { ring = COMPOSE.on(c, 'top') && top.layout == 'orbit' && keep !== true && !c.live; was = key; } const w = innerWidth < 600 ? 640 : c.shelfOn || COMPOSE.loose(c) ? 1360 : 1120; big.style.aspectRatio = w == 640 ? '1' : '16/9'; desk(big, c, st, w, ring && !c.off); if (!c.live && ring === false && keep !== true) big.querySelector('.isl')?.classList.add('open'); { const u = own && !c.wallpaper && !c.live ? own : wall(COMPOSE.of(c, 'wall').skin); big.style.backgroundImage = `url(${u})`; if (c.live) LIVE.still(COMPOSE.scene(c), false).then(v => ink(big, v || u)); else ink(big, u); } if (hero) { hero.clock = COMPOSE.inScene(c); hero.size = c.clockSize; if (c.live) { hero.show(COMPOSE.scene(c)); hero.draw(); } hero.play(heroSeen && view().live && !still.matches); } if (win) { const f = document.createElement('div'); f.className = 'fake'; f.innerHTML = '<b></b><p>Sample window. Click its icon again to close it.</p>'; f.firstChild.textContent = win; big.querySelector('.desk').prepend(f); } }
   };
   refresh = () => !$('show').hidden && big.querySelectorAll('.fx').forEach(e => e.matches('.v-shelf') || fillIn(e, view(), st));
   r.addEventListener('click', e => {
@@ -331,23 +359,27 @@ function studio() {
     if (d.pet) { const has = c.petOn && c.pets.includes(d.pet), v = !c.petOn ? [d.pet] : has ? c.pets.filter(i => i != d.pet) : [...c.pets, d.pet].slice(-4); change({ pets: v, petOn: v.length > 0 }); } else if (d.shelf) change({ shelf: d.shelf, shelfOn: true, spots: {} }); else if (d.place) change({ place: d.place, spots: {} }); else if (d.play) { if (!c.petOn) return say('Turn pets on first.'); if (d.play == 'trick') yard.pets.forEach(p => p.trick()); else yard.toy(d.play); if (big.getBoundingClientRect().bottom < 180) big.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
     else if (d.off) editDraft(d.off, l => l.filter((_, i) => i != +d.n)); else if (d.addb) addApp(d.addb); else if (d.auto) change({ lists: { ...c.lists, [d.auto]: null } }); else if (d.file || d.folder) call('pick', { folder: !!d.folder }).then(a => a && put(d.file || d.folder, a)).catch(() => {});
     else if (b.id.startsWith('sw-s-')) { const k = b.id.slice(5); change({ shelves: { ...c.shelves, [k]: !c.shelves[k] } }); }
-    else if (d.scene) change({ scene: d.scene, live: true, wallpaper: false }); else if (d.i) use(all()[+d.i]); else if (d.del) set({ saved: cfg.saved.filter((_, i) => i != +d.del) }); else if (d.l) change({ ...COMPOSE.whole(c, { layout: d.l }), name: '' }); else if (d.s) change({ ...COMPOSE.whole(c, { skin: d.s, accent: null }), name: '' });
-    else if (b.id == 'apply') apply(); else if (b.id == 'undo') { draft = null; show(); } else if (b.id == 'nx') step(1); else if (b.id == 'pv') step(-1); else if (b.id == 'ac0') change(COMPOSE.whole(c, { accent: null })); else if (b.id == 'sw-tb') set({ hideTaskbar: !cfg.hideTaskbar }); else if (b.id == 'auto') change({ scene: null, parts: { ...c.parts, wall: undefined } }); else if (b.id == 'qt') call('quit');
+    else if (d.scene) change({ scene: d.scene, live: true, wallpaper: false }); else if (d.i) use(all()[+d.i]); else if (d.del) { const p = cfg.saved[+d.del]; set({ saved: cfg.saved.filter(q => q != p) }).then(ok => ok && say(`Deleted ${p.name}.`, 'Undo', () => set({ saved: [...cfg.saved, p] }).then(ok => ok && say(`${p.name} is back.`)))); } else if (d.l) change({ ...COMPOSE.whole(c, { layout: d.l }), name: '' }); else if (d.s) change({ ...COMPOSE.whole(c, { skin: d.s, accent: null }), name: '' });
+    else if (b.id == 'apply') apply(); else if (b.id == 'undo') { draft = null; stash(); show(); } else if (b.id == 'nx') step(1); else if (b.id == 'pv') step(-1); else if (b.id == 'ac0') change(COMPOSE.whole(c, { accent: null })); else if (b.id == 'sw-tb') set({ hideTaskbar: !cfg.hideTaskbar }); else if (b.id == 'sw-live') set({ live: !cfg.live, ...(!cfg.live && { wallpaper: false }) }); else if (b.id == 'sw-share') set({ share: !cfg.share }); else if (b.id == 'auto') change({ scene: null, parts: { ...c.parts, wall: undefined } }); else if (b.id == 'qt') call('quit');
     if ((d.i || d.scene) && big.getBoundingClientRect().bottom < 180) big.scrollIntoView({ behavior: 'smooth', block: 'center' });
   });
   r.addEventListener('change', e => { const k = e.target.dataset.k; if (k) (k == 'autostart' ? set : change)({ [k]: e.target.checked, ...(k == 'wallpaper' && e.target.checked && { live: false }) }); });
   let dt; r.addEventListener('input', e => { const p = { ac: ['accent', String], sz: ['size', Number], rd: ['round', Number], cz: ['clockSize', Number], pz: ['petSize', Number] }[e.target.id]; if (p) { clearTimeout(dt); const v = e.target.value; dt = setTimeout(() => change({ ...(p[0] == 'accent' ? COMPOSE.whole(view(), { accent: v }) : { [p[0]]: p[1](v) }), ...(!['clockSize', 'petSize'].includes(p[0]) && { name: '' }) }), 90); } });
-  const apply = async () => { const now = draft; if (!now || !await set(now)) return; if (draft == now) draft = null; show(); say(T ? 'Applied to your desktop.' : 'Applied.'); };
+  const apply = async () => { const now = draft; if (!now || !await set(now)) return; if (draft == now) draft = null; stash(); show(); say(T ? 'Applied to your desktop.' : 'Applied.'); };
   $('sv').addEventListener('submit', async e => {
-    e.preventDefault(); const name = $('svn').value.trim(); if (!name) return say('Type a name first.'); if (all().some(p => p.name == name)) return say('That name is taken. Try another.');
-    // With changes waiting, this only saves them. The desktop takes the name once they are applied.
-    if (!await set({ saved: [...cfg.saved, COMPOSE.keep(view(), name)], ...(!draft && { name }) })) return;
-    if (draft) draft.name = name; $('svn').value = ''; show(); say(`Saved ${name} under Presets.${draft ? ' Choose Apply to use it now.' : ''}`);
+    e.preventDefault(); const name = $('svn').value.trim(); if (!name) return say('Type a name first.'); if (name == 'Last mix' || PRESETS.some(p => p.name == name)) return say('That name is taken. Try another.');
+    if (cfg.saved.some(p => p.name == name)) return say(`You already have ${name}.`, 'Replace it', () => keepAs(name)); keepAs(name);
   });
+  const keepAs = async name => {
+    // With changes waiting, this only saves them. The desktop takes the name once they are applied.
+    const m = COMPOSE.keep(view(), name); if (!await set({ saved: cfg.saved.some(p => p.name == name) ? cfg.saved.map(p => p.name == name ? m : p) : [...cfg.saved, m], ...(!draft && { name }) })) return;
+    if (draft) { draft.name = name; stash(); } $('svn').value = ''; show(); say(`Saved ${name} under Presets.${draft ? ' Choose Apply to use it now.' : ''}`);
+  };
   r.addEventListener('keydown', e => { if (e.key == 'Enter' && e.target.dataset.add) addApp(e.target.dataset.add); });
   addEventListener('keydown', e => { if (mixing || e.target.closest?.('input,[role=tab]') || !['ArrowRight', 'ArrowLeft'].includes(e.key) || e.ctrlKey || e.altKey || e.metaKey) return; step(e.key == 'ArrowRight' ? 1 : -1); });
   { let bw = 0; new ResizeObserver(() => { const n = innerWidth < 600; if (n !== bw) { bw = n; show(true); } }).observe(big); setInterval(refresh, 5000); }
   if (T) { T.event.listen('notice', x => say(x.payload)); T.event.listen('config', x => { cfg = fill(x.payload); show(); }); }
+  try { const d = JSON.parse(localStorage.getItem(DRAFTKEY)); if (d && typeof d == 'object') draft = d; } catch {}
   { let v; try { v = localStorage.getItem(TABKEY); } catch {} goTab(v || 'presets'); }
   document.fonts.ready.then(() => show());
 }

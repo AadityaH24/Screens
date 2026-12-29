@@ -31,7 +31,7 @@ YOUR DESKTOP STAYS YOURS
 Screens changes nothing in Windows until you turn it on. Hiding the Windows taskbar, changing the wallpaper and starting with Windows are all off at first. Quit from the tray icon and your own taskbar and wallpaper come back.
 
 GOOD TO KNOW
-Screens works on your main screen only. It does not show other apps' tray icons; press Ctrl+Alt+T to bring the Windows taskbar back at any time. The Recent shelf shows real file names, so switch it off before you share your screen.
+Screens works on your main screen only. It does not show other apps' tray icons; press Ctrl+Alt+T to bring the Windows taskbar back at any time. The Recent shelf shows real file names, so turn on share mode (Ctrl+Alt+H) before you share your screen.
 
 Screens is free, open source and collects no data.
 

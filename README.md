@@ -23,11 +23,13 @@
 
 **Living wallpapers.** 16 moving scenes, each with a clock drawn into it: written in fog, pressed into sand, made of cloud. They stop when windows cover the desktop, during games and while you are away, and slow down on battery.
 
-**App shelves.** Games, Work and Recent sit on your desktop in five designs. Games come from Steam and Epic by themselves. Drag a shelf anywhere and it stays there.
+**App shelves.** Games, Work and Recent sit on your desktop in five designs. Games come from Steam and Epic by themselves. Drag a shelf anywhere and it stays there, also when you switch style.
 
 **Pets.** Pick them up, throw them, play ball or give them a treat. They walk along the dock, dance to your music and nap when you are away.
 
 ![The 11 pets: Byte, Jelly, Volt, Wisp, Bubbles, Mochi, Quack, Fold, Tock, Tilde and Floppy](docs/images/pets.jpg)
+
+**Share mode.** One switch, or Ctrl+Alt+H, hides recent files, window and song titles and the pets before others see your screen.
 
 **Out of the way when you work.** Apps still maximize and go fullscreen over the whole screen.
 
@@ -37,7 +39,7 @@
 
 1. Download `Screens-0.6-windows.zip` from the [latest release](https://github.com/AadityaH24/Screens/releases/latest) and unzip the whole folder.
 2. Open `screens.exe`. Nothing is installed.
-3. Pick a preset, then turn the **Windows taskbar** switch off under **Settings** when you are happy.
+3. Pick a preset, then turn the **Windows taskbar** switch off when you are happy. In version 0.6 it is under **Settings**.
 
 Windows may say the publisher is unknown, because this build is not signed yet. If you downloaded it from this page and want to go ahead, choose **More info**, then **Run anyway**. The release lists a SHA-256 checksum, so you can check your copy first.
 
@@ -52,6 +54,7 @@ Made for 64-bit Windows 11.
 | Ctrl+Alt+Space | App ring at the pointer |
 | Ctrl+Alt+T | Windows taskbar on or off |
 | Ctrl+Alt+B | Bar and dock on or off |
+| Ctrl+Alt+H | Share mode on or off |
 
 ## Questions
 

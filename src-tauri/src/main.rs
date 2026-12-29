@@ -342,8 +342,10 @@ fn apply(app: &AppHandle, old: &Value, new: &Value) {
 }
 /// Open or close the shelves and the pets to match the settings. Both are on unless switched off.
 fn extras(app: &AppHandle, c: &Value) {
-    let any = ["games", "work", "recent"].iter().any(|k| c["shelves"][k] != false);
-    let pets = c["pets"].as_array().is_none_or(|p| !p.is_empty());
+    // Share mode hides the recent files and the pets.
+    let share = c["share"] == true;
+    let any = ["games", "work", "recent"].iter().any(|k| c["shelves"][k] != false && !(share && *k == "recent"));
+    let pets = !share && c["pets"].as_array().is_none_or(|p| !p.is_empty());
     for (label, on) in [("shelf", (c["shelfOn"] != false && any) || lone_clock(c)), ("pet", c["petOn"] != false && pets)] {
         match (on, app.get_webview_window(label)) {
             (true, None) => open(app, label),
@@ -746,11 +748,11 @@ fn main() {
             }
             for l in ["bar", "dock"] { if let Some(w) = app.get_webview_window(l) { win::never_activate(hwnd(&w)); } }
             let item = |id: &str, t: &str| MenuItem::with_id(app, id, t, true, None::<&str>);
-            let menu = Menu::with_items(app, &[&item("studio", "Choose a style")?, &item("next", "Next style")?, &item("taskbar", "Windows taskbar on or off")?, &item("parts", "Bar and dock on or off")?, &item("quit", "Quit and restore Windows")?])?;
+            let menu = Menu::with_items(app, &[&item("studio", "Choose a style")?, &item("next", "Next style")?, &item("taskbar", "Windows taskbar on or off")?, &item("parts", "Bar and dock on or off")?, &item("share", "Share mode on or off")?, &item("quit", "Quit and restore Windows")?])?;
             let mut t = TrayIconBuilder::new().menu(&menu).tooltip("Screens").on_menu_event(|app, e| act(app, e.id().as_ref()));
             if let Some(i) = app.default_window_icon() { t = t.icon(i.clone()); }
             t.build(app)?;
-            for (keys, what) in [("ctrl+alt+s", "studio"), ("ctrl+alt+right", "next"), ("ctrl+alt+left", "prev"), ("ctrl+alt+space", "orbit"), ("ctrl+alt+t", "taskbar"), ("ctrl+alt+b", "parts")] {
+            for (keys, what) in [("ctrl+alt+s", "studio"), ("ctrl+alt+right", "next"), ("ctrl+alt+left", "prev"), ("ctrl+alt+space", "orbit"), ("ctrl+alt+t", "taskbar"), ("ctrl+alt+b", "parts"), ("ctrl+alt+h", "share")] {
                 // Another program may already own a shortcut; the rest still work.
                 let _ = app.global_shortcut().on_shortcut(keys, move |app, _, e| if e.state() == ShortcutState::Pressed { act(app, what) });
             }
@@ -777,6 +779,7 @@ fn act(app: &AppHandle, what: &str) {
         // Done here and not in a page, so that this way back always works.
         "taskbar" => flip(app, "hideTaskbar"),
         "parts" => flip(app, "off"),
+        "share" => flip(app, "share"),
         // The pages own the list of presets, and the bar is the one that always exists.
         _ => { wake(app, "bar"); rest(app, "bar"); let _ = app.emit_to("bar", "do", what); }
     }
