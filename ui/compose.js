@@ -64,12 +64,16 @@ const COMPOSE = (() => {
   // Switch to a template. Parts that are off stay off. A saved mix also brings its own set of parts,
   // and the person's own set comes back when they move on.
   function use(c, { show, ...t }) {
-    const n = { accent: null, round: 1, scene: null, spots: {}, shelf: 'tray', place: 'right', parts: {}, ...(show ? { ...show, kept: c.kept || pick(c, FLAGS) } : c.kept ? { ...c.kept, kept: null } : {}), ...t };
+    const n = { accent: null, round: 1, scene: null, shelf: 'tray', place: 'right', parts: {}, ...(show ? { ...show, kept: c.kept || pick(c, FLAGS) } : c.kept ? { ...c.kept, kept: null } : {}), ...t };
+    // A mix that was never saved is kept as the last mix, so that switching style does not lose it.
+    if (!c.name) n.lastMix = keep(c, 'Last mix');
     const r = { ...c, ...n };
     // Someone who shows only a top bar still wants one in a template without it, so keep the shape and change the look.
     for (const [p, o] of [['top', 'dock'], ['dock', 'top']]) if (r[p + 'On'] !== false && r[o + 'On'] === false && !shape(r, p) && shape(c, p)) Object.assign(n, look(r, p, { layout: shape(c, p) }));
     return n;
   }
+  // Going back to the last mix. If another unsaved mix is in use, that one takes its place.
+  const again = c => { const { name, ...m } = c.lastMix; return { lastMix: null, ...use(c, m), name: '' }; };
   const keep = (c, name) => ({ name, ...pick(c, ['layout', 'skin', 'accent', 'round', 'scene', 'shelf', 'place', 'spots', 'shelves', 'pets', 'parts']), show: pick(c, FLAGS) });
-  return { PARTS, FLAGS, of, scene, shape, on: (c, p) => !!on[p](c), inScene, loose, look, turn, only, take, has, source, whole, use, keep };
+  return { PARTS, FLAGS, of, scene, shape, on: (c, p) => !!on[p](c), inScene, loose, look, turn, only, take, has, source, whole, use, again, keep };
 })();

@@ -10,21 +10,22 @@ function items(st) {
   return [...m.values()];
 }
 const appIcon = (a, st) => { const u = st.icons[a.target] || st.icons[a.key]; return a.g ? glyph(a.g) : u ? `<img src="${u}" alt="" draggable="false"><em style="--m:url(${u})"></em>` : glyph('app'); };
-const appBtn = (a, st, label) => `<button class="app ${a.wins.length ? 'on' : ''} ${a.wins.some(w => w.focused) ? 'now' : ''}" data-app="${esc(a.key)}" title="${esc(a.wins.length ? a.wins.map(w => w.title).join('\n') : a.name)}" aria-label="${esc(a.name)}"><i>${appIcon(a, st)}</i>${label ? `<span>${esc(a.name)}</span>` : ''}</button>`;
+const appBtn = (a, st, label, hush) => `<button class="app ${a.wins.length ? 'on' : ''} ${a.wins.some(w => w.focused) ? 'now' : ''}" data-app="${esc(a.key)}" title="${esc(a.wins.length && !hush ? a.wins.map(w => w.title).join('\n') : a.name)}" aria-label="${esc(a.name)}"><i>${appIcon(a, st)}</i>${label ? `<span>${esc(a.name)}</span>` : ''}</button>`;
 const EQ = [45, 80, 60, 95, 50, 72, 35];
 const time = c => { const d = c.at || new Date(), h = d.getHours(); return [c.h24 ? String(h).padStart(2, '0') : String(h % 12 || 12), String(d.getMinutes()).padStart(2, '0')]; };
 
 const SLOTS = {
-  apps: s => items(s).map(a => appBtn(a, s)).join(''),
-  tabs: s => items(s).map(a => appBtn(a, s, a.wins.length)).join(''),
-  ring: s => { const v = items(s).slice(0, 12); return v.map((a, i) => { const t = i / v.length * 2 * Math.PI - Math.PI / 2; return `<span class="sat" style="left:${50 + 38 * Math.cos(t)}%;top:${50 + 38 * Math.sin(t)}%;--d:${i * 22}ms">${appBtn(a, s)}</span>`; }).join(''); },
+  apps: (s, c) => items(s).map(a => appBtn(a, s, false, c.share)).join(''),
+  tabs: (s, c) => items(s).map(a => appBtn(a, s, a.wins.length, c.share)).join(''),
+  ring: (s, c) => { const v = items(s).slice(0, 12); return v.map((a, i) => { const t = i / v.length * 2 * Math.PI - Math.PI / 2; return `<span class="sat" style="left:${50 + 38 * Math.cos(t)}%;top:${50 + 38 * Math.sin(t)}%;--d:${i * 22}ms">${appBtn(a, s, false, c.share)}</span>`; }).join(''); },
   clock: (s, c) => time(c).join(':'), stack: (s, c) => time(c).join('<br>'),
   date: () => new Date().toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }),
-  title: s => esc((s.apps || []).find(a => a.focused)?.title || 'Desktop'),
+  // Share mode shows which app is in front, but not what is open in it.
+  title: (s, c) => esc((s.apps || []).find(a => a.focused)?.[c.share ? 'name' : 'title'] || 'Desktop'),
   stats: s => `<span title="Processor use">CPU ${s.stats.cpu ?? 0}%</span><span title="Memory use">RAM ${s.stats.ram ?? 0}%</span>` + (s.stats.battery == null ? '' : `<span title="Battery">${s.stats.charging ? 'Chg' : 'Bat'} ${s.stats.battery}%</span>`),
   eq: s => s.media ? EQ.map((h, i) => `<i class="${s.media.playing ? 'go' : ''}" style="--h:${s.media.playing ? h / 100 : .2};--d:${-i * 170}ms"></i>`).join('') : '',
-  art: s => s.media?.art ? `<img src="${s.media.art}" alt="">` : glyph('music'),
-  track: s => s.media ? `<b>${esc(s.media.title)}</b><span>${esc(s.media.artist)}</span>` : '<b>Nothing playing</b><span>Start some music</span>',
+  art: (s, c) => s.media?.art && !c.share ? `<img src="${s.media.art}" alt="">` : glyph('music'),
+  track: (s, c) => s.media && c.share ? '<b>Music</b><span>Title hidden</span>' : s.media ? `<b>${esc(s.media.title)}</b><span>${esc(s.media.artist)}</span>` : '<b>Nothing playing</b><span>Start some music</span>',
   pp: s => glyph(s.media?.playing ? 'pause' : 'play'),
 };
 const start = btn('start', 'Start menu', glyph('start'), 'st'), brush = btn('studio', 'Choose a style', glyph('brush'));
@@ -67,16 +68,18 @@ function fillIn(el, cfg, st) {
 const listOf = (k, cfg, st) => (k != 'recent' && cfg.lists?.[k]) || st.shelves?.[k] || [];
 const ROOM = { tray: 8, plank: 5, covers: 4, list: 5, tabs: 8 };
 let tabNow = 'games';
+// Shelves that were opened to show everything on them, until the desktop is drawn afresh.
+const wide = new Set(), WIDE = 32;
 function shelfItems(k, cfg, st) {
-  const v = listOf(k, cfg, st).slice(0, ROOM[cfg.shelf]);
+  const all = listOf(k, cfg, st).slice(0, WIDE), room = ROOM[cfg.shelf], more = all.length > room, open = wide.has(k), v = more && !open ? all.slice(0, room - 1) : all;
   if (!v.length) return `<button class="none" data-act="addshelf">${k == 'recent' ? 'Files you open will show up here.' : 'Nothing here yet. Add something.'}</button>`;
-  return v.map(a => { const u = st.icons[a.target], full = u?.startsWith?.('art:'), src = full ? u.slice(4) : u; return `<button class="it" data-go="${esc(a.target)}" data-k="${k}" title="${esc(a.name)}"><i class="${full || a.art ? 'art1' : ''}"${a.art ? ` style="background:linear-gradient(160deg,${a.art});color:#fff"` : ''}>${a.g ? glyph(a.g) : src ? `<img src="${src}" alt="" draggable="false">` : glyph('app')}</i><span>${esc(a.name)}</span></button>`; }).join('');
+  return v.map(a => { const u = st.icons[a.target], full = u?.startsWith?.('art:'), src = full ? u.slice(4) : u; return `<button class="it" data-go="${esc(a.target)}" data-k="${k}" title="${esc(a.name)}"><i class="${full || a.art ? 'art1' : ''}"${a.art ? ` style="background:linear-gradient(160deg,${a.art});color:#fff"` : ''}>${a.g ? glyph(a.g) : src ? `<img src="${src}" alt="" draggable="false">` : glyph('app')}</i><span>${esc(a.name)}</span></button>`; }).join('') + (more ? `<button class="it more" data-more="${k}" aria-expanded="${open}"><i>${open ? '–' : '+' + (all.length - v.length)}</i><span>${open ? 'Less' : 'More'}</span></button>` : '');
 }
 function drawShelves(el, all, st) {
   const cfg = COMPOSE.of(all, 'shelves');
   el.className = `fx ${cfg.skin} v-shelf s-${cfg.shelf}`; el.style.cssText = `--size:${cfg.size};--k:${cfg.round};${cfg.accent ? `--ac:${cfg.accent};` : ''}`;
-  const on = Object.keys(SHELF_NAMES).filter(k => cfg.shelfOn && cfg.shelves[k]); if (!on.includes(tabNow)) tabNow = on[0];
-  const box = (k, head, body) => `<section class="shf ${cfg.shelf == 'plank' || cfg.shelf == 'covers' ? '' : 'p'}" data-sh="${k}">${head}<div class="its">${body}</div></section>`;
+  const on = Object.keys(SHELF_NAMES).filter(k => cfg.shelfOn && cfg.shelves[k] && !(cfg.share && k == 'recent')); if (!on.includes(tabNow)) tabNow = on[0];
+  const box = (k, head, body) => `<section class="shf ${wide.has(k == 'all' ? tabNow : k) ? 'wide ' : ''}${cfg.shelf == 'plank' || cfg.shelf == 'covers' ? '' : 'p'}" data-sh="${k}">${head}<div class="its">${body}</div></section>`;
   el.innerHTML = !on.length ? '' : cfg.shelf == 'tabs' ? box('all', `<div class="tbs" role="tablist">${on.map(k => `<button role="tab" data-tab="${k}" aria-selected="${k == tabNow}">${SHELF_NAMES[k]}</button>`).join('')}</div>`, shelfItems(tabNow, cfg, st)) : on.map(k => box(k, `<h4><span>${SHELF_NAMES[k]}</span></h4>`, shelfItems(k, cfg, st))).join('');
   arrange(el, cfg);
   if (COMPOSE.loose(all)) looseClock(el, all);
@@ -95,7 +98,21 @@ function arrange(el, cfg) {
   const col = (v, right) => { const h = v.reduce((a, i) => a + z[i][1] + g, -g); let y = Math.max(top, (top + base - h) / 2); return v.forEach(i => { pos[i] = [right ? W - m - z[i][0] : left, y]; y += z[i][1] + g; }); }, pos = [];
   if (cfg.place == 'bottom') { const w = z.reduce((a, q) => a + q[0] + 1.6 * em, -1.6 * em); let x = Math.max(left, (W - w) / 2); z.forEach((q, i) => { pos[i] = [x, base - q[1]]; x += q[0] + 1.6 * em; }); }
   else if (cfg.place == 'sides' && s.length > 1) { col([0], false); col(s.map((_, i) => i).slice(1), true); } else col(s.map((_, i) => i), cfg.place != 'left');
-  s.forEach((e, i) => { const a = cfg.spots?.[e.dataset.sh], q = a ? [a[0] * (W - z[i][0]), a[1] * (H - z[i][1])] : pos[i]; e.style.left = Math.round(Math.max(0, Math.min(W - z[i][0], q[0]))) + 'px'; e.style.top = Math.round(Math.max(0, Math.min(H - z[i][1], q[1]))) + 'px'; });
+  const at = s.map((e, i) => { const a = cfg.spots?.[e.dataset.sh], q = a ? [a[0] * (W - z[i][0]), a[1] * (H - z[i][1])] : pos[i]; return [Math.max(0, Math.min(W - z[i][0], q[0])), Math.max(0, Math.min(H - z[i][1], q[1])), !!a]; });
+  // Shelves the person placed stay put; one that would lie under them moves to the nearest free place.
+  if (at.some(a => a[2])) {
+    const set = at.flatMap((a, i) => a[2] ? [[...a, ...z[i]]] : []), hits = (x, y, w, h) => set.some(b => x < b[0] + b[3] && b[0] < x + w && y < b[1] + b[4] && b[1] < y + h);
+    at.forEach((a, i) => {
+      if (a[2]) return; const [w, h] = z[i];
+      if (hits(a[0], a[1], w, h)) {
+        const xs = [a[0], ...set.flatMap(b => [b[0] - w - g, b[0] + b[3] + g])], ys = [a[1], ...set.flatMap(b => [b[1] - h - g, b[1] + b[4] + g])];
+        const free = xs.flatMap(x => ys.map(y => [x, y])).filter(([x, y]) => x >= 0 && y >= 0 && x + w <= W && y + h <= H && !hits(x, y, w, h)).sort((p, q) => Math.hypot(p[0] - a[0], p[1] - a[1]) - Math.hypot(q[0] - a[0], q[1] - a[1]))[0];
+        if (free) [a[0], a[1]] = free;
+      }
+      set.push([a[0], a[1], false, w, h]);
+    });
+  }
+  s.forEach((e, i) => { e.style.left = Math.round(at[i][0]) + 'px'; e.style.top = Math.round(at[i][1]) + 'px'; });
 }
 // Drag a shelf by any part of it. It lines up with the screen edges and with the other shelves.
 function dragShelves(el, { zoom = () => 1, done, moved = () => {}, size = () => 1 }) {
