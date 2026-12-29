@@ -596,7 +596,7 @@ fn watch(app: AppHandle) {
     loop {
         let mut woke = vec![];
         // The wallpaper stands still while nobody is there, so notice soon when they are back.
-        let nap = if play["clock"] == true { Duration::from_millis(500) } else { ROUND };
+        let nap = if play["clock"] == true && app.get_webview_window("wall").is_some() { Duration::from_millis(500) } else { ROUND };
         if let Ok(w) = rx.recv_timeout(next.saturating_duration_since(Instant::now()).min(nap)) {
             woke.push(w);
             // One action raises a burst of events; let it settle and look once. Some programs change
