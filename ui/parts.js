@@ -49,10 +49,13 @@ const ORBIT = `<div class="orb"><div class="p hub">${slot('clock', 'clk')}${slot
 // Where each part sits, and whether other windows should stay clear of it.
 const ANCHOR = { bar: { dock: 'top-full', split: 'top-full' }, dock: { rail: 'left', taskbar: 'bottom-full', dock: 'bottom' } };
 
-function draw(el, part, cfg, st) {
-  el.className = `fx ${cfg.skin} l-${cfg.layout} v-${part}${cfg.tint ? ' tint' : ''}`;
+// Draw one window's part of the template: the bar page shows the top part, the dock page the dock.
+const partOf = page => page == 'dock' ? 'dock' : 'top';
+function draw(el, part, all, st) {
+  const p = partOf(part), cfg = COMPOSE.of(all, p), rail = p == 'top' && COMPOSE.on(all, 'dock') && COMPOSE.shape(all, 'dock') == 'rail';
+  el.className = `fx ${cfg.skin} l-${cfg.layout} v-${part}${cfg.tint ? ' tint' : ''}${rail ? ' by-rail' : ''}`;
   el.style.cssText = `--size:${cfg.size};--k:${cfg.round};${cfg.accent ? `--ac:${cfg.accent};` : ''}`;
-  el.innerHTML = part == 'orbit' ? ORBIT : HTML[part][cfg.layout] || '';
+  el.innerHTML = part == 'orbit' ? ORBIT : COMPOSE.on(all, p) ? HTML[part][cfg.layout] : '';
   fillIn(el, cfg, st);
 }
 function fillIn(el, cfg, st) {
@@ -69,17 +72,26 @@ function shelfItems(k, cfg, st) {
   if (!v.length) return `<button class="none" data-act="addshelf">${k == 'recent' ? 'Files you open will show up here.' : 'Nothing here yet. Add something.'}</button>`;
   return v.map(a => { const u = st.icons[a.target], full = u?.startsWith?.('art:'), src = full ? u.slice(4) : u; return `<button class="it" data-go="${esc(a.target)}" data-k="${k}" title="${esc(a.name)}"><i class="${full || a.art ? 'art1' : ''}"${a.art ? ` style="background:linear-gradient(160deg,${a.art});color:#fff"` : ''}>${a.g ? glyph(a.g) : src ? `<img src="${src}" alt="" draggable="false">` : glyph('app')}</i><span>${esc(a.name)}</span></button>`; }).join('');
 }
-function drawShelves(el, cfg, st) {
+function drawShelves(el, all, st) {
+  const cfg = COMPOSE.of(all, 'shelves');
   el.className = `fx ${cfg.skin} v-shelf s-${cfg.shelf}`; el.style.cssText = `--size:${cfg.size};--k:${cfg.round};${cfg.accent ? `--ac:${cfg.accent};` : ''}`;
-  const on = Object.keys(SHELF_NAMES).filter(k => cfg.shelves[k]); if (!on.includes(tabNow)) tabNow = on[0];
+  const on = Object.keys(SHELF_NAMES).filter(k => cfg.shelfOn && cfg.shelves[k]); if (!on.includes(tabNow)) tabNow = on[0];
   const box = (k, head, body) => `<section class="shf ${cfg.shelf == 'plank' || cfg.shelf == 'covers' ? '' : 'p'}" data-sh="${k}">${head}<div class="its">${body}</div></section>`;
   el.innerHTML = !on.length ? '' : cfg.shelf == 'tabs' ? box('all', `<div class="tbs" role="tablist">${on.map(k => `<button role="tab" data-tab="${k}" aria-selected="${k == tabNow}">${SHELF_NAMES[k]}</button>`).join('')}</div>`, shelfItems(tabNow, cfg, st)) : on.map(k => box(k, `<h4><span>${SHELF_NAMES[k]}</span></h4>`, shelfItems(k, cfg, st))).join('');
   arrange(el, cfg);
+  if (COMPOSE.loose(all)) looseClock(el, all);
+}
+// The clock on its own. It lies among the shelves, so it can be dragged like one.
+function looseClock(el, cfg) {
+  const W = el.clientWidth, H = el.clientHeight; if (!W || !H) return;
+  let s = el.querySelector('.lone'); if (!s) { s = document.createElement('section'); s.className = 'shf lone'; s.dataset.sh = 'clock'; s.setAttribute('role', 'img'); s.append(document.createElement('canvas')); el.prepend(s); }
+  LIVE.h24 = cfg.h24; const at = LIVE.loose(s.firstChild, COMPOSE.scene(cfg, 'clock'), W, H, cfg.clockSize), w = s.offsetWidth, h = s.offsetHeight, a = cfg.spots?.clock;
+  s.setAttribute('aria-label', time(cfg).join(':')); s.style.left = Math.round(a ? a[0] * (W - w) : at[0] * W - w / 2) + 'px'; s.style.top = Math.round(a ? a[1] * (H - h) : at[1] * H - h / 2) + 'px';
 }
 // Where each shelf goes: where you left it, or the preset's own arrangement.
 function arrange(el, cfg) {
-  const W = el.clientWidth, H = el.clientHeight, em = 14 * cfg.size, s = [...el.children]; if (!s.length || !W) return;
-  const g = 1.1 * em, m = 1.8 * em, top = 4.2 * em, base = H - (['dock', 'taskbar'].includes(cfg.layout) ? (cfg.layout == 'dock' ? 6.6 : 4) * em : 2 * em), left = cfg.layout == 'rail' ? 7 * em : m, z = s.map(e => [e.offsetWidth, e.offsetHeight]);
+  const W = el.clientWidth, H = el.clientHeight, em = 14 * cfg.size, s = [...el.children], under = COMPOSE.on(cfg, 'dock') && COMPOSE.shape(cfg, 'dock'); if (!s.length || !W) return;
+  const g = 1.1 * em, m = 1.8 * em, top = 4.2 * em, base = H - ({ dock: 6.6, taskbar: 4 }[under] || 2) * em, left = under == 'rail' ? 7 * em : m, z = s.map(e => [e.offsetWidth, e.offsetHeight]);
   const col = (v, right) => { const h = v.reduce((a, i) => a + z[i][1] + g, -g); let y = Math.max(top, (top + base - h) / 2); return v.forEach(i => { pos[i] = [right ? W - m - z[i][0] : left, y]; y += z[i][1] + g; }); }, pos = [];
   if (cfg.place == 'bottom') { const w = z.reduce((a, q) => a + q[0] + 1.6 * em, -1.6 * em); let x = Math.max(left, (W - w) / 2); z.forEach((q, i) => { pos[i] = [x, base - q[1]]; x += q[0] + 1.6 * em; }); }
   else if (cfg.place == 'sides' && s.length > 1) { col([0], false); col(s.map((_, i) => i).slice(1), true); } else col(s.map((_, i) => i), cfg.place != 'left');

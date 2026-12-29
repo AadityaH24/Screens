@@ -344,7 +344,7 @@ fn apply(app: &AppHandle, old: &Value, new: &Value) {
 fn extras(app: &AppHandle, c: &Value) {
     let any = ["games", "work", "recent"].iter().any(|k| c["shelves"][k] != false);
     let pets = c["pets"].as_array().is_none_or(|p| !p.is_empty());
-    for (label, on) in [("shelf", c["shelfOn"] != false && any), ("pet", c["petOn"] != false && pets)] {
+    for (label, on) in [("shelf", (c["shelfOn"] != false && any) || lone_clock(c)), ("pet", c["petOn"] != false && pets)] {
         match (on, app.get_webview_window(label)) {
             (true, None) => open(app, label),
             (false, Some(w)) => {
@@ -356,9 +356,16 @@ fn extras(app: &AppHandle, c: &Value) {
         }
     }
 }
+/// A clock without its scene lies on the desktop, in the shelves' window.
+fn lone_clock(c: &Value) -> bool { c["clock"] != false && c["clockFree"] == true && (c["live"] != true || c["parts"]["clock"].is_object()) }
+/// Is the top part the Orbit one? It comes from the template unless that part has its own shape.
+fn has_ring(c: &Value) -> bool {
+    let own = &c["parts"]["top"]["layout"];
+    (if own.is_string() { own } else { &c["layout"] }) == "orbit" && c["topOn"] != false && c["off"] != true
+}
 /// With the Orbit layout the app ring is the main way to open things, so have it ready.
 fn preload(app: &AppHandle, c: &Value) {
-    if c["layout"] == "orbit" && c["off"] != true && app.get_webview_window("orbit").is_none() { open(app, "orbit"); }
+    if has_ring(c) && app.get_webview_window("orbit").is_none() { open(app, "orbit"); }
 }
 
 /// The page says how big it is and where it belongs; sizes are in CSS pixels.
@@ -831,6 +838,13 @@ mod tests {
         let dock = Part { rect: [0, 900, 1920, 180], scale: 1.25, hits: vec![[600., 40., 300., 80.]], edge: ABE_BOTTOM, visible: true, ..Default::default() };
         assert_eq!(footing(&part(), Some(&dock)), vec![[600., 760., 300., 80.]]);
         assert!(footing(&part(), Some(&Part { visible: false, ..dock })).is_empty());
+    }
+    #[test]
+    fn parts_can_differ_from_the_template() {
+        assert!(has_ring(&json!({ "layout": "orbit" })) && !has_ring(&json!({ "layout": "orbit", "topOn": false })) && !has_ring(&json!({ "layout": "orbit", "off": true })));
+        assert!(has_ring(&json!({ "layout": "dock", "parts": { "top": { "layout": "orbit" } } })) && !has_ring(&json!({ "layout": "orbit", "parts": { "top": { "layout": "notch" } } })));
+        assert!(!lone_clock(&json!({})) && !lone_clock(&json!({ "clock": true, "live": true, "clockFree": true })));
+        assert!(lone_clock(&json!({ "clockFree": true })) && lone_clock(&json!({ "clockFree": true, "live": true, "parts": { "clock": { "scene": "sea" } } })));
     }
     #[test]
     fn steps_aside() {

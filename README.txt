@@ -21,8 +21,11 @@ Right-click an empty part of the bar or dock for a quick menu.
 
 Right-click an app icon to pin, unpin or close it. Shift-click opens a new window.
 
+SINGLE PARTS
+Every part has its own switch under Custom, and "Show only this" hides all the others. "Take it from" uses that part of any preset and leaves the rest as it is. Parts you hide stay hidden when you switch presets. Saved presets remember which parts were showing. Without a living wallpaper the clock stands on your own wallpaper, and you can drag it.
+
 LIVING WALLPAPERS
-Turn on "Living wallpaper" under Custom, Wallpaper, then press Apply. Each style has its own scene with a clock in it, and you can pick any of the 16 scenes for any style. They play behind your desktop icons, stop while windows cover the desktop, a game is running or you are away, and slow down on battery. Turning them off or quitting shows your own wallpaper again.
+Switch Wallpaper on under Custom, Wallpaper, then press Apply. Each style has its own scene with a clock in it, and you can pick any of the 16 scenes for any style. They play behind your desktop icons, stop while windows cover the desktop, a game is running or you are away, and slow down on battery. Turning them off or quitting shows your own wallpaper again.
 
 SHELVES
 Games, Work and Recent lie on your desktop, under your open windows. Drag a shelf by any part of it; it remembers its place. Right-click an item to open its folder or take it off. Under Custom, Shelves you can pick one of five designs, switch shelves on or off, and add apps, files and folders.
