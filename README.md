@@ -33,7 +33,7 @@
 
 ## Install
 
-1. Download `Screens-0.5-windows.zip` from the [latest release](https://github.com/AadityaH24/Screens/releases/latest) and unzip the whole folder.
+1. Download `Screens-0.6-windows.zip` from the [latest release](https://github.com/AadityaH24/Screens/releases/latest) and unzip the whole folder.
 2. Open `screens.exe`. Nothing is installed.
 3. Pick a preset, then turn the **Windows taskbar** switch off under **Settings** when you are happy.
 
