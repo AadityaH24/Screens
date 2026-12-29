@@ -3,16 +3,15 @@
 const MIXER = (() => {
   const P = COMPOSE.PARTS, LOOKS = ['top', 'dock', 'shelves'];
   const opts = o => Object.entries(o).map(([k, v]) => `<option value="${esc(k)}">${esc(v)}</option>`).join('');
-  const block = p => `<section class="part" data-part="${p}" aria-labelledby="pt-${p}"><div class="ph"><h3 id="pt-${p}">${P[p].name}</h3><button class="ui sm" role="switch" data-pon="${p}" aria-labelledby="pt-${p}"></button></div><p class="ps"></p>
-  <label>Take it from<select data-pfrom="${p}"></select></label>${P[p].shapes ? `<label>Shape<select data-pshape="${p}">${opts(P[p].shapes)}</select></label>` : ''}${LOOKS.includes(p) ? `<label>Skin<select data-pskin="${p}">${opts(Object.fromEntries(Object.entries(SKINS).map(([k, [n]]) => [k, n])))}</select></label>` : ''}
+  const block = p => `<section class="part" data-part="${p}" aria-labelledby="pt-${p}"><div class="ph"><h3 id="pt-${p}">${P[p].name}</h3><button class="ui sm" role="switch" data-pon="${p}" aria-labelledby="pt-${p}"></button></div><p class="ps"></p><div class="pf"><label>Take it from<select data-pfrom="${p}"></select></label>${P[p].shapes ? `<label>Shape<select data-pshape="${p}">${opts(P[p].shapes)}</select></label>` : ''}${LOOKS.includes(p) ? `<label>Skin<select data-pskin="${p}">${opts(Object.fromEntries(Object.entries(SKINS).map(([k, [n]]) => [k, n])))}</select></label>` : ''}</div>
   <button class="ui" data-ponly="${p}">Show only this</button></section>`;
-  // cfg() gives the settings, all() the templates and set(patch) saves a change.
-  function wire(root, { cfg, all, set }) {
-    root.addEventListener('click', e => { const d = e.target.closest('button')?.dataset; if (d?.pon) set(COMPOSE.turn(cfg(), d.pon, !COMPOSE.on(cfg(), d.pon))); else if (d?.ponly) set({ ...COMPOSE.only(cfg(), d.ponly) }); });
+  // view() gives the settings on show, all() the templates, and change(patch) changes the settings.
+  function wire(root, { view, all, change }) {
+    root.addEventListener('click', e => { const d = e.target.closest('button')?.dataset; if (d?.pon) change(COMPOSE.turn(view(), d.pon, !COMPOSE.on(view(), d.pon))); else if (d?.ponly) change(COMPOSE.only(view(), d.ponly)); });
     root.addEventListener('change', e => {
-      const { pfrom, pshape, pskin } = e.target.dataset, c = cfg(), v = e.target.value;
-      if (pfrom) { const t = all().find(t => t.name == v); if (t) set(COMPOSE.take(c, pfrom, fill(t))); }
-      else if (pshape || pskin) { const p = pshape || pskin, r = COMPOSE.turn(c, p, true); set({ ...r, ...COMPOSE.look({ ...c, ...r }, p, pshape ? { layout: v } : { skin: v, accent: null }) }); }
+      const { pfrom, pshape, pskin } = e.target.dataset, c = view(), v = e.target.value;
+      if (pfrom) { const t = all().find(t => t.name == v); if (t) change({ ...COMPOSE.take(c, pfrom, fill(t)), name: '' }); }
+      else if (pshape || pskin) { const p = pshape || pskin, r = COMPOSE.turn(c, p, true); change({ ...r, name: '', ...COMPOSE.look({ ...c, ...r }, p, pshape ? { layout: v } : { skin: v, accent: null }) }); }
     });
   }
   function show(root, c, all) {
