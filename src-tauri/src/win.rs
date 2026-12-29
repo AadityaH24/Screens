@@ -2,7 +2,7 @@
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::{cell::{Cell, RefCell}, ffi::OsStr, os::windows::ffi::OsStrExt, path::Path, sync::{mpsc::Sender, Mutex}};
+use std::{cell::{Cell, RefCell}, ffi::OsStr, os::windows::ffi::OsStrExt, path::Path, sync::{atomic::{AtomicU8, Ordering::Relaxed}, mpsc::Sender, Mutex}};
 use windows::{
     core::*,
     ApplicationModel::{Activation::ActivationKind, AppInstance, StartupTask, StartupTaskState},
@@ -14,7 +14,7 @@ use windows::{
         Graphics::{Dwm::*, Gdi::*},
         Media::Audio::{Endpoints::{IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl}, *},
         Storage::{EnhancedStorage::PKEY_AppUserModel_ID, FileSystem::*, Packaging::Appx::GetCurrentPackageFullName},
-        System::{Com::*, Recovery::*, Power::*, Registry::*, SystemInformation::*, Threading::*},
+        System::{Com::*, Recovery::*, Power::*, Registry::*, RemoteDesktop::*, SystemInformation::*, Threading::*},
         UI::{
             Accessibility::*,
             Input::KeyboardAndMouse::*,
@@ -202,7 +202,7 @@ pub fn desktop_test() -> Value {
     }
 }
 pub fn shown(hwnd: HWND) -> bool { unsafe { IsWindowVisible(hwnd).as_bool() } }
-pub fn screen_rect() -> RECT { primary_rect() }
+pub fn screen_rect() -> RECT { primary_rects().0 }
 
 // ---------- open windows ----------
 
@@ -256,10 +256,37 @@ pub fn covering(r: RECT, screen: RECT, zoomed: bool, top: bool) -> Cover {
     let whole = r.left <= screen.left && r.top <= screen.top && r.right >= screen.right && r.bottom >= screen.bottom;
     if top && whole { Cover::Full } else { Cover::None }
 }
-fn primary_rect() -> RECT {
+/// Do these windows together hide the desktop? Looks at the middle of 40 by 24 tiles and lets a few show through,
+/// so that a narrow gap between two windows does not count.
+pub fn hides(area: RECT, windows: &[RECT]) -> bool {
+    const X: i32 = 40;
+    const Y: i32 = 24;
+    let (w, h) = (area.right - area.left, area.bottom - area.top);
+    if w <= 0 || h <= 0 { return false; }
+    let under = |i: i32| {
+        let (x, y) = (area.left + w * (2 * (i % X) + 1) / (2 * X), area.top + h * (2 * (i / X) + 1) / (2 * Y));
+        windows.iter().any(|r| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
+    };
+    (0..X * Y).filter(|i| under(*i)).count() as i32 * 100 >= X * Y * 95
+}
+/// Where a window can be seen, without the invisible border that Windows puts around it.
+/// Nothing if the desktop may shine through.
+unsafe fn solid_rect(h: HWND, ex: u32) -> Option<RECT> {
+    if ex & WS_EX_TRANSPARENT.0 != 0 || IsIconic(h).as_bool() { return None; }
+    if ex & WS_EX_LAYERED.0 != 0 {
+        let (mut alpha, mut how) = (0u8, LAYERED_WINDOW_ATTRIBUTES_FLAGS::default());
+        GetLayeredWindowAttributes(h, None, Some(&mut alpha), Some(&mut how)).ok()?;
+        if how != LWA_ALPHA || alpha < 255 { return None; }
+    }
+    let mut r = RECT::default();
+    DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as _, size_of::<RECT>() as u32).or_else(|_| GetWindowRect(h, &mut r)).ok()?;
+    Some(r)
+}
+/// The main screen, and the part of it that taskbars and docks leave free.
+fn primary_rects() -> (RECT, RECT) {
     let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
     unsafe { let _ = GetMonitorInfoW(MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY), &mut mi); }
-    mi.rcMonitor
+    (mi.rcMonitor, mi.rcWork)
 }
 /// Pointer position, and whether a mouse button is down.
 pub fn pointer() -> (i32, i32, bool) {
@@ -274,7 +301,8 @@ pub fn move_to(hwnd: HWND, x: i32, y: i32, w: i32, h: i32) {
     unsafe { let _ = SetWindowPos(hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE); }
 }
 
-pub fn windows_open(names: &mut Names) -> (Vec<Win>, Cover) {
+/// The open apps, how much of the main screen they ask for, and whether they hide the desktop.
+pub fn windows_open(names: &mut Names) -> (Vec<Win>, Cover, bool) {
     unsafe extern "system" fn each(h: HWND, l: LPARAM) -> BOOL {
         (*(l.0 as *mut Vec<HWND>)).push(h);
         true.into()
@@ -283,7 +311,8 @@ pub fn windows_open(names: &mut Names) -> (Vec<Win>, Cover) {
     let me = std::process::id();
     let mut out = vec![];
     let (mut cover, mut top) = (Cover::None, true);
-    let screen = primary_rect();
+    let (screen, free) = primary_rects();
+    let mut solid = vec![];
     unsafe {
         let _ = EnumWindows(Some(each), LPARAM(&mut all as *mut _ as isize));
         let front = GetForegroundWindow();
@@ -314,6 +343,7 @@ pub fn windows_open(names: &mut Names) -> (Vec<Win>, Cover) {
                 Some(id) => (format!("shell:AppsFolder\\{id}"), title.clone()),
                 None => { let n = names.0.entry(exe.clone()).or_insert_with(|| exe_name(&exe)).clone(); (exe, n) }
             };
+            solid.extend(solid_rect(h, ex));
             // EnumWindows goes front to back, so the first window on the main screen is the one in view.
             let mut r = RECT::default();
             // Click-through overlays (recorders, game overlays) are not apps in view.
@@ -327,7 +357,7 @@ pub fn windows_open(names: &mut Names) -> (Vec<Win>, Cover) {
     // EnumWindows goes front to back; a stable order keeps icons from jumping about.
     out.sort_by_key(|w| w.hwnd);
     if unsafe { SHQueryUserNotificationState() }.is_ok_and(|q| q == QUNS_RUNNING_D3D_FULL_SCREEN) { cover = Cover::Full; }
-    (out, cover)
+    (out, cover, hides(free, &solid))
 }
 pub fn focus(hwnd: isize) {
     let h = HWND(hwnd as _);
@@ -436,7 +466,7 @@ pub fn reveal(path: &str) {
     if !path.contains('"') && Path::new(path).exists() { let _ = std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{path}\"")).spawn(); }
 }
 /// Nobody has touched the mouse or keyboard for five minutes.
-fn away() -> bool {
+pub fn away() -> bool {
     let mut l = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
     unsafe { GetLastInputInfo(&mut l).as_bool() && GetTickCount().wrapping_sub(l.dwTime) > 300_000 }
 }
@@ -612,7 +642,7 @@ pub fn media_do(what: &str) {
 // ---------- being told, instead of asking ----------
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Wake { Windows, Media, Session, Volume }
+pub enum Wake { Windows, Media, Session, Volume, Screen }
 
 thread_local! {
     static TELL: RefCell<Option<Sender<Wake>>> = const { RefCell::new(None) };
@@ -624,6 +654,39 @@ unsafe extern "system" fn window_event(_: HWINEVENTHOOK, event: u32, h: HWND, ob
     if event != EVENT_OBJECT_DESTROY && GetAncestor(h, GA_ROOT) != h { return; }
     if event == EVENT_SYSTEM_FOREGROUND { follow_moves(h); }
     TELL.with_borrow(|t| if let Some(t) = t { let _ = t.send(Wake::Windows); });
+}
+/// Why nobody can see the screen: it is locked, or switched off.
+static DARK: AtomicU8 = AtomicU8::new(0);
+const LOCKED: u8 = 1;
+const OFF: u8 = 2;
+pub fn dark() -> bool { DARK.load(Relaxed) != 0 }
+/// GUID_SESSION_DISPLAY_STATUS: the screen of this session went off (0), on (1) or dim (2).
+const DISPLAY: GUID = GUID::from_u128(0x2b84c20e_ad23_4ddf_93db_05ffbd7efca5);
+unsafe extern "system" fn screen_event(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, _: usize) -> LRESULT {
+    let set = |bit: u8, on: bool| {
+        let was = if on { DARK.fetch_or(bit, Relaxed) } else { DARK.fetch_and(!bit, Relaxed) };
+        if (was & bit != 0) != on { TELL.with_borrow(|t| if let Some(t) = t { let _ = t.send(Wake::Screen); }); }
+    };
+    match (m, w.0 as u32) {
+        (WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK) => set(LOCKED, true),
+        (WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK) => set(LOCKED, false),
+        (WM_POWERBROADCAST, PBT_POWERSETTINGCHANGE) if l.0 != 0 => {
+            let s = &*(l.0 as *const POWERBROADCAST_SETTING);
+            if s.PowerSetting == DISPLAY && s.DataLength >= 1 { set(OFF, s.Data[0] == 0); }
+        }
+        _ => {}
+    }
+    DefSubclassProc(h, m, w, l)
+}
+/// Windows tells a window, so make one that is never shown.
+fn watch_screen() -> Option<HWND> {
+    unsafe {
+        let h = CreateWindowExW(WS_EX_TOOLWINDOW, w!("STATIC"), None, WS_POPUP, 0, 0, 0, 0, None, None, None, None).ok()?;
+        let _ = SetWindowSubclass(h, Some(screen_event), 1, 0);
+        let _ = WTSRegisterSessionNotification(h, NOTIFY_FOR_THIS_SESSION);
+        let _ = RegisterPowerSettingNotification(HANDLE(h.0), &DISPLAY, DEVICE_NOTIFY_WINDOW_HANDLE);
+        Some(h)
+    }
 }
 fn hook(from: u32, to: u32, thread: u32) -> HWINEVENTHOOK {
     unsafe { SetWinEventHook(from, to, None, Some(window_event), 0, thread, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS) }
@@ -643,6 +706,7 @@ pub fn listen(tx: Sender<Wake>) {
     TELL.set(Some(tx));
     let hooks = [(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND), (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND), (EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE), (EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE), (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED)].map(|(a, b)| hook(a, b, 0));
     if hooks.iter().all(|h| h.is_invalid()) { return; }
+    watch_screen();
     unsafe {
         follow_moves(GetForegroundWindow());
         let mut m = MSG::default();
@@ -838,6 +902,48 @@ mod tests {
         assert_eq!(v.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["Trip plan.txt"]);
         assert_eq!(crate::shelves::recent_stamp().unwrap().1, 3);
         let _ = std::fs::remove_dir_all(t);
+    }
+    #[test]
+    fn side_by_side_windows_hide_the_desktop() {
+        let r = |left, top, right, bottom| RECT { left, top, right, bottom };
+        let free = r(0, 0, 1920, 1032);
+        assert!(hides(free, &[r(0, 0, 960, 1032), r(960, 0, 1920, 1032)]));
+        assert!(hides(free, &[r(8, 8, 956, 1024), r(964, 8, 1912, 1024)])); // with narrow gaps
+        assert!(!hides(free, &[r(0, 0, 960, 1032)]) && !hides(free, &[r(0, 0, 960, 1032), r(960, 0, 1920, 516)]));
+        assert!(!hides(free, &[r(0, 0, 960, 1032), r(0, 0, 960, 1032)])); // two on top of each other
+        assert!(!hides(free, &[]) && !hides(RECT::default(), &[free]));
+        assert!(hides(r(-1920, 0, 0, 1080), &[r(-1920, 0, -960, 1080), r(-960, 0, 0, 1080)]));
+    }
+    #[test]
+    fn see_through_windows_do_not_hide_the_desktop() {
+        unsafe {
+            let make = |ex| CreateWindowExW(ex, w!("STATIC"), None, WS_POPUP, 10, 20, 300, 200, None, None, None, None).unwrap();
+            let (plain, glass) = (make(WINDOW_EX_STYLE(0)), make(WS_EX_LAYERED));
+            assert!(solid_rect(plain, 0).is_some());
+            assert!(solid_rect(plain, WS_EX_TRANSPARENT.0).is_none());
+            SetLayeredWindowAttributes(glass, COLORREF(0), 128, LWA_ALPHA).unwrap();
+            assert!(solid_rect(glass, WS_EX_LAYERED.0).is_none());
+            SetLayeredWindowAttributes(glass, COLORREF(0), 255, LWA_ALPHA).unwrap();
+            assert!(solid_rect(glass, WS_EX_LAYERED.0).is_some());
+            for h in [plain, glass] { let _ = DestroyWindow(h); }
+        }
+    }
+    #[test]
+    fn knows_when_the_screen_is_locked_or_off() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        TELL.set(Some(tx));
+        unsafe {
+            let h = watch_screen().unwrap();
+            DARK.store(0, Relaxed);
+            while rx.try_recv().is_ok() {}
+            let session = |what: u32| { SendMessageW(h, WM_WTSSESSION_CHANGE, Some(WPARAM(what as usize)), Some(LPARAM(1))); dark() };
+            let power = |on: u8| { let s = POWERBROADCAST_SETTING { PowerSetting: DISPLAY, DataLength: 4, Data: [on] }; SendMessageW(h, WM_POWERBROADCAST, Some(WPARAM(PBT_POWERSETTINGCHANGE as usize)), Some(LPARAM(&s as *const _ as isize))); dark() };
+            assert!(session(WTS_SESSION_LOCK) && power(0) && session(WTS_SESSION_UNLOCK)); // still off
+            assert!(!power(2) && !power(1));
+            assert_eq!(rx.try_iter().collect::<Vec<_>>(), [Wake::Screen; 4]);
+            let _ = DestroyWindow(h);
+        }
+        TELL.set(None);
     }
     #[test]
     fn cover() {

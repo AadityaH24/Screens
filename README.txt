@@ -19,7 +19,7 @@ Right-click an empty part of the bar or dock for a quick menu.
 Right-click an app icon to pin, unpin or close it. Shift-click opens a new window.
 
 LIVING WALLPAPERS
-Turn on "Living wallpaper" in the style window. Each style has its own scene with a clock in it, and you can pick any of the 16 scenes for any style. They play behind your desktop icons, stop while a window is maximized or a game is running, and slow down on battery. Turning them off or quitting shows your own wallpaper again.
+Turn on "Living wallpaper" in the style window. Each style has its own scene with a clock in it, and you can pick any of the 16 scenes for any style. They play behind your desktop icons, stop while windows cover the desktop, a game is running or you are away, and slow down on battery. Turning them off or quitting shows your own wallpaper again.
 
 SHELVES
 Games, Work and Recent lie on your desktop, under your open windows. Drag a shelf by any part of it; it remembers its place. Right-click an item to open its folder or take it off. In the style window you can pick one of five designs, switch shelves on or off, and add apps, files and folders.

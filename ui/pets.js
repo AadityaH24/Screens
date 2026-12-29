@@ -104,7 +104,7 @@ const PETS = (() => {
   };
 
   // ---------- how they behave ----------
-  const BOX = 200, FEET = 176, G = 1900;
+  const BOX = 200, FEET = 176, G = 1900, REST = 1 / 12;
   const rnd = (a, b) => a + Math.random() * (b - a), pick = v => v[Math.random() * v.length | 0];
   class Sprite {
     constructor(world, w, h, foot) { Object.assign(this, { world, x: 0, y: 0, vx: 0, vy: 0, w, h, foot }); this.el = document.createElement('div'); this.el.className = 'pet'; this.cv = document.createElement('canvas'); this.el.append(this.cv, document.createElement('i')); this.c = this.cv.getContext('2d'); }
@@ -115,6 +115,8 @@ const PETS = (() => {
     constructor(world, id) { super(world, BOX, BOX, FEET); this.id = id; this.d = L[id]; this.dir = 1; this.t = rnd(0, 9); this.ph = 0; this.p = { gx: 0, gy: 0, sl: 0, hap: 0, mv: 0, sad: 0 }; this.bits = []; this.go('idle', rnd(.5, 2)); this.el.dataset.pet = id; }
     go(s, d = 2, o = {}) { this.s = s; this.left = d; this.dur = d; Object.assign(this, o); }
     emit(ch, n = 1, col) { for (let i = 0; i < n; i++) this.bits.push({ ch, col, x: rnd(-22, 22), y: -80 - rnd(0, 14), vx: rnd(-12, 12), vy: rnd(-46, -26), a: 1 }); }
+    // Standing or sleeping with nothing else going on: a few pictures a second are enough.
+    get calm() { return this.s == 'sleep' || this.s == 'idle' && !this.bits.length && !this.p.mv && this.p.hap < .02 && this.sq < .01 && this.look < .02; }
     get up() { return this.d.fly && !this.p.sl ? this.d.fly * this.world.scale : 0; }
     // What the pet can stand on at x.
     floor(x = this.x) { let f = this.world.h; for (const r of this.world.ground) if (x > r[0] - 6 && x < r[0] + r[2] + 6) f = min(f, r[1]); return f; }
@@ -143,7 +145,7 @@ const PETS = (() => {
         if (this.s == 'sleep' && this.t % 1.500 < dt) this.emit('z'); if (this.s == 'dance' && this.t % .9 < dt) this.emit('note'); if (w.tired && this.t % 5 < dt) this.emit('low');
       }
       const s = this.s, ease = (n, v, r = 9) => p[n] += (v - p[n]) * min(1, dt * r); p.t = this.t; p.ph = this.ph; p.dir = this.dir; ease('mv', s == 'walk' || s == 'chase' ? 1 : 0, 14); if (p.mv < .05) p.mv = 0; ease('hap', s == 'happy' ? 1 : 0); p.sl = s == 'sleep' ? 1 : 0; p.dn = s == 'dance' ? 1 : 0; p.held = s == 'held' || s == 'fall'; p.eat = s == 'eat'; ease('sad', w.tired || s == 'dizzy' ? 1 : 0); p.tk = s == 'trick' ? max(.001, 1 - this.left / this.dur) : 0; p.blink = this.t % 3.700 < .13;
-      let gx = .35, gy = 0; if (w.gaze) { const dx = w.gaze[0] - this.x, dy = w.gaze[1] - (this.y - 50 * k), r = Math.hypot(dx, dy) || 1; if (r < 420 * k) { gx = dx / r * this.dir; gy = dy / r; if (s == 'idle' && gx < -.5) this.dir *= -1; } } ease('gx', gx, 7); ease('gy', gy, 7);
+      let gx = .35, gy = 0; if (w.gaze) { const dx = w.gaze[0] - this.x, dy = w.gaze[1] - (this.y - 50 * k), r = Math.hypot(dx, dy) || 1; if (r < 420 * k) { gx = dx / r * this.dir; gy = dy / r; if (s == 'idle' && gx < -.5) this.dir *= -1; } } ease('gx', gx, 7); ease('gy', gy, 7); this.look = max(abs(gx - p.gx), abs(gy - p.gy));
       this.sq = (this.sq || 0) * (1 - min(1, dt * 9)); this.bits = this.bits.filter(b => (b.a -= dt * .7) > 0); for (const b of this.bits) { b.x += b.vx * dt; b.y += b.vy * dt; }
       this.draw(); this.put();
     }
@@ -183,15 +185,16 @@ const PETS = (() => {
     eat() { this.clear('treat'); }
     kick(b, p) { b.vy = -rnd(500, 900) * this.scale; b.vx = (b.x >= p.x ? 1 : -1) * rnd(160, 520) * this.scale; if (b.age > 45) this.clear('ball'); }
     step(dt) {
-      for (const p of this.things) p.step(dt); if (this.ball && this.ball.age > 90 && !this.ball.held) this.clear('ball');
+      for (const p of this.things) { p.due = (p.due || 0) + dt; if (p.calm && p.due < REST - .01) continue; const d = min(p.due, p.calm ? .125 : .06); p.due = 0; p.step(d); }
+      if (this.ball && this.ball.age > 90 && !this.ball.held) this.clear('ball');
       // Two pets that meet say hello.
       for (let i = 0; i < this.pets.length; i++) for (let j = i + 1; j < this.pets.length; j++) { const a = this.pets[i], b = this.pets[j]; if (abs(a.x - b.x) < 74 * this.scale && [a, b].every(p => ['idle', 'walk'].includes(p.s)) && !(a.met > a.t)) { a.met = a.t + 40; const d = b.x > a.x ? 1 : -1; a.dir = d; b.dir = -d; for (const p of [a, b]) { p.go('happy', 1.300); p.emit('heart', 1); } } }
       this.hits();
     }
     hits(force) { if (!this.onhits) return; const n = performance.now(); if (!force && n - (this.sent || 0) < 100) return; const v = this.things.map(p => p.box.map(Math.round)), k = JSON.stringify(v); if (k != this.last) { this.last = k; this.sent = n; this.onhits(v); } }
-    // Awake pets move smoothly; when all of them doze or stand still a few frames a second will do.
-    get fps() { return this.things.some(p => p.held || p.s == 'held' || p.s == 'fall' || p instanceof Ball) ? 60 : this.pets.every(p => p.s == 'sleep') ? 10 : 30; }
-    play(on) { if (on == !!this.raf) return; cancelAnimationFrame(this.raf); this.raf = 0; if (!on) return; let last = performance.now(); const tick = t => { this.raf = requestAnimationFrame(tick); const d = t - last; if (d < 1000 / this.fps - 4) return; last = t; if (this.pets.length || this.ball || this.treat) this.step(min(d, 60) / 1000); }; this.raf = requestAnimationFrame(tick); }
+    // `step` also slows down each pet that rests while another one moves.
+    get fps() { return this.things.some(p => p.held || p.s == 'held' || p.s == 'fall' || p instanceof Ball) ? 60 : this.pets.every(p => p.calm) ? 1 / REST : 30; }
+    play(on) { if (on == !!this.raf) return; cancelAnimationFrame(this.raf); this.raf = 0; if (!on) return; let last = performance.now(); const tick = t => { this.raf = requestAnimationFrame(tick); const d = t - last; if (d < 1000 / this.fps - 4) return; last = t; if (this.pets.length || this.ball || this.treat) this.step(min(d, 125) / 1000); }; this.raf = requestAnimationFrame(tick); }
     wire() {
       const at = e => { const r = this.host.getBoundingClientRect(), z = this.zoom(); return [(e.clientX - r.x) / z, (e.clientY - r.y) / z]; }, find = ([x, y]) => this.things.reverse().find(p => { const b = p.box; return x >= b[0] && x <= b[0] + b[2] && y >= b[1] && y <= b[1] + b[3]; }); let g = null;
       this.down = e => { const q = at(e), o = find(q); if (!o || e.button) return false; g = { o, q, off: [o.x - q[0], o.y - q[1]], moved: false, trail: [[...q, e.timeStamp]] }; try { this.host.setPointerCapture(e.pointerId); } catch {} return true; };

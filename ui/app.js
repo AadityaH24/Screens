@@ -118,9 +118,11 @@ async function icons() {
 // ---------- the living wallpaper: one window behind the desktop icons ----------
 async function wallPage() {
   document.body.className = 'wall'; const cv = document.createElement('canvas'); root.replaceWith(cv);
-  const me = T.webviewWindow.getCurrentWebviewWindow(), pl = new LIVE.Player(cv); let run = { on: true, eco: false }, shown;
+  const me = T.webviewWindow.getCurrentWebviewWindow(), pl = new LIVE.Player(cv); let run = { on: true, eco: false }, shown, minute;
   if (!pl.ok) { T.event.emit('notice', 'This PC’s graphics driver can’t show living wallpapers, so they were turned off.'); return quiet(call('save', { config: { ...cfg, live: false } })); }
-  const go = () => { pl.fps = run.eco ? 15 : 30; pl.play(run.on); };
+  // While it rests in view, the clock still has to be right.
+  const tick = () => { clearTimeout(minute); if (run.clock) minute = setTimeout(() => { if (shown) pl.draw(); tick(); }, 60050 - Date.now() % 60000); };
+  const go = () => { pl.fps = run.eco ? 15 : 30; pl.play(run.on); tick(); };
   show = async () => {
     const k = sceneOf(cfg); LIVE.h24 = cfg.h24; pl.clock = cfg.clock; pl.size = cfg.clockSize;
     if (k == shown) { if (!run.on) pl.draw(); return; }
@@ -205,7 +207,7 @@ function studio() {
   const tog = v => `<div class="tog">${v.map(([k, a, b]) => `<label><input type="checkbox" id="t-${k}" data-k="${k}"><span>${a}<small>${b}</small></span></label>`).join('')}</div>`;
   r.innerHTML = `<div class="band hero"><div class="head"><div><h1 id="nm"></h1><p id="sub"></p></div><div class="acts"><button class="ui" id="pv">Previous</button><button class="ui main" id="nx">Next style</button></div></div>${T ? '' : '<div class="stage big" id="big"></div><p>This is a preview with sample apps. Point at the island, click icons, or press the left and right arrow keys to switch styles.</p>'}</div>
   ${T ? `<div class="band"><h2>On this PC</h2><div class="sws"><button class="ui" role="switch" id="sw-tb"><b>Windows taskbar</b><span></span></button><button class="ui" role="switch" id="sw-fc"><b>Bar and dock</b><span></span></button></div>${tog(TOG)}</div>` : ''}
-  <div class="band"><h2>Living wallpapers</h2><p>${T ? 'They play behind your desktop icons and stop while a window is maximized or a game is running. ' : ''}Every style has its own scene, or pick any scene for any style. The clock is part of each one.</p>
+  <div class="band"><h2>Living wallpapers</h2><p>${T ? 'They play behind your desktop icons and stop while windows cover the desktop, a game is running or you are away. ' : ''}Every style has its own scene, or pick any scene for any style. The clock is part of each one.</p>
   <div class="sws"><button class="ui" role="switch" id="sw-lv"><b>Living wallpaper</b><span></span></button><button class="ui" role="switch" id="sw-ck"><b>Clock in the scene</b><span></span></button></div>
   <div class="two"><label>Clock size <span id="czv"></span><input type="range" id="cz" min="0.6" max="1.3" step="0.05"></label><button class="ui" id="auto">Match the scene to the style</button></div><div class="gal scn" id="scn"></div></div>
   <div class="band" id="shelves"><h2>Shelves</h2><p>Drag a shelf anywhere on the desktop${T ? '. It stays there, under your open windows. Right-click an item for more.' : ' in the preview above.'} Each preset has its own shelf design.</p>
