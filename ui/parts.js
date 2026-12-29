@@ -66,7 +66,7 @@ const ROOM = { tray: 8, plank: 5, covers: 4, list: 5, tabs: 8 };
 let tabNow = 'games';
 function shelfItems(k, cfg, st) {
   const v = listOf(k, cfg, st).slice(0, ROOM[cfg.shelf]);
-  if (!v.length) return `<button class="none" data-act="studio">${k == 'recent' ? 'Files you open will show up here.' : 'Nothing here yet. Add something.'}</button>`;
+  if (!v.length) return `<button class="none" data-act="addshelf">${k == 'recent' ? 'Files you open will show up here.' : 'Nothing here yet. Add something.'}</button>`;
   return v.map(a => { const u = st.icons[a.target], full = u?.startsWith?.('art:'), src = full ? u.slice(4) : u; return `<button class="it" data-go="${esc(a.target)}" data-k="${k}" title="${esc(a.name)}"><i class="${full || a.art ? 'art1' : ''}"${a.art ? ` style="background:linear-gradient(160deg,${a.art});color:#fff"` : ''}>${a.g ? glyph(a.g) : src ? `<img src="${src}" alt="" draggable="false">` : glyph('app')}</i><span>${esc(a.name)}</span></button>`; }).join('');
 }
 function drawShelves(el, cfg, st) {
