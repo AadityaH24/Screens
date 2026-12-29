@@ -1,4 +1,4 @@
-SCREENS 0.5: switchable desktop styles for Windows 11
+SCREENS 0.6: switchable desktop styles for Windows 11
 
 START
 1. Unzip the whole folder. Keep screens.exe and WebView2Loader.dll together.
