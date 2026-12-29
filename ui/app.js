@@ -14,7 +14,7 @@ async function set(patch) {
   else { try { localStorage.setItem('screens', JSON.stringify(cfg)); } catch {} }
   show();
 }
-const use = p => set({ accent: null, round: 1, scene: null, spots: {}, shelf: 'tray', place: 'right', ...p });
+const use = p => set(COMPOSE.use(cfg, p));
 const step = d => { const v = all(), i = v.findIndex(p => p.name == cfg.name); use(v[(i + d + v.length) % v.length]); };
 
 // ---------- what buttons in the bar, dock and island do ----------
@@ -68,12 +68,12 @@ function hits(force) {
 }
 async function fit() {
   if (!T || !['bar', 'dock'].includes(label)) return;
-  const n = ++fitN, has = root.innerHTML != '' && !cfg.off, an = ANCHOR[label][cfg.layout] || 'top', em = 14 * cfg.size, cs = getComputedStyle(root);
+  const n = ++fitN, { layout } = COMPOSE.of(cfg, partOf(label)), has = root.innerHTML != '', an = ANCHOR[label][layout] || 'top', em = 14 * cfg.size, cs = getComputedStyle(root);
   const top = parseFloat(cs.paddingTop), isl = root.querySelector('.isl'), solid = root.querySelector('.p');
   // The strip is as tall as the part ever gets; only what is drawn inside it changes.
   const w = an == 'left' ? root.offsetWidth : innerWidth, h = isl ? 15.4 * em + top + parseFloat(cs.paddingBottom) + 8 : an == 'bottom' ? solid ? solid.offsetHeight + 2.4 * em : 0 : root.offsetHeight;
   const thick = an == 'left' ? w : isl ? 2.7 * em + top + 4 : solid ? solid.offsetHeight + 1.3 * em : 0;
-  const pos = await quiet(call('place', { width: has ? Math.ceil(w) : 0, height: has ? Math.ceil(h) : 0, anchor: an.split('-')[0], reserve: has && cfg.solid ? Math.ceil(cfg.layout == 'taskbar' ? solid.offsetHeight : thick) : 0 }));
+  const pos = await quiet(call('place', { width: has ? Math.ceil(w) : 0, height: has ? Math.ceil(h) : 0, anchor: an.split('-')[0], reserve: has && cfg.solid ? Math.ceil(layout == 'taskbar' ? solid.offsetHeight : thick) : 0 }));
   if (n != fitN) return;
   if (pos) { const s = root.style; s.setProperty('--bx', -pos[0] + 'px'); s.setProperty('--by', -pos[1] + 'px'); s.setProperty('--bw', pos[2] + 'px'); s.setProperty('--bh', pos[3] + 'px'); }
   hits(true);
@@ -83,9 +83,9 @@ let painted;
 function paper() {
   if (label != 'bar') return;
   if (!cfg.wallpaper) { painted = null; return; }
-  if (painted == cfg.skin) return;
-  painted = cfg.skin;
-  setTimeout(() => { const d = devicePixelRatio, u = wall(cfg.skin, Math.max(1601, Math.round(screen.width * d)), Math.round(screen.height * d)); call('wallpaper', { jpeg: u.split(',')[1] }).catch(() => set({ wallpaper: false })); }, 50);
+  const { skin } = COMPOSE.of(cfg, 'wall'); if (painted == skin) return;
+  painted = skin;
+  setTimeout(() => { const d = devicePixelRatio, u = wall(skin, Math.max(1601, Math.round(screen.width * d)), Math.round(screen.height * d)); call('wallpaper', { jpeg: u.split(',')[1] }).catch(() => set({ wallpaper: false })); }, 50);
 }
 async function part() {
   document.body.className = 'solid'; wire(root);
@@ -124,7 +124,7 @@ async function wallPage() {
   const tick = () => { clearTimeout(minute); if (run.clock) minute = setTimeout(() => { if (shown) pl.draw(); tick(); }, 60050 - Date.now() % 60000); };
   const go = () => { pl.fps = run.eco ? 15 : 30; pl.play(run.on); tick(); };
   show = async () => {
-    const k = sceneOf(cfg); LIVE.h24 = cfg.h24; pl.clock = cfg.clock; pl.size = cfg.clockSize;
+    const k = COMPOSE.scene(cfg); LIVE.h24 = cfg.h24; pl.clock = COMPOSE.inScene(cfg); pl.size = cfg.clockSize;
     if (k == shown) { if (!run.on) pl.draw(); return; }
     const first = !shown; shown = k; if (!first) { cv.classList.add('out'); await new Promise(r => setTimeout(r, 450)); if (shown != k) return; }
     pl.show(k); pl.draw(); cv.classList.remove('out'); go();
@@ -162,6 +162,8 @@ async function shelfPage() {
   const load = async v => { st.shelves = v; if (await pictures()) show(); else show(); };
   await on('config', async c => { const was = cfg; cfg = fill(c); if (JSON.stringify([was.lists, was.shelves, was.shelf]) != JSON.stringify([cfg.lists, cfg.shelves, cfg.shelf])) pictures().then(g => g && show()); show(); });
   let paper; await on('sync', s => { if (s.config) cfg = fill(s.config); show(); if (s.wall != paper) { paper = s.wall; back(); } }); await on('shelves', load); await on('relayout', seat); addEventListener('resize', () => show());
+  // A clock on its own has to keep time.
+  const tick = () => setTimeout(() => { if (COMPOSE.loose(cfg) && !el.querySelector('.lift')) { looseClock(el, cfg); solid(); } tick(); }, 60050 - Date.now() % 60000); LIVE.ready.then(() => { show(); tick(); });
   await document.fonts.ready; await seat(); await quiet(call('ready')); load(await call('shelves'));
 }
 
@@ -182,24 +184,24 @@ async function petPage() {
 const still = matchMedia('(prefers-reduced-motion:reduce)');
 let hero, heroSeen = true, hov;
 // A picture for a card: the living scene when those are on, or the still wallpaper.
-function pic(s, c) { s.style.backgroundImage = `url(${wall(c.skin, 640, 400)})`; if (cfg.live) LIVE.still(sceneOf(c), cfg.clock).then(u => u && (s.style.backgroundImage = `url(${u})`)); }
+function pic(s, c) { s.style.backgroundImage = `url(${wall(COMPOSE.of(c, 'wall').skin, 640, 400)})`; if (c.live) LIVE.still(COMPOSE.scene(c), COMPOSE.inScene(c)).then(u => u && (s.style.backgroundImage = `url(${u})`)); }
 let show = () => {}, refresh = () => {}, ring = false, win = null, big;
 const ro = new ResizeObserver(es => es.forEach(e => size(e.target)));
 function size(s) { const w = s.clientWidth, v = +s.dataset.w, d = s.querySelector(':scope>.desk'); if (!w || !d) return; const z = w / v; d.style.cssText = `width:${v}px;height:${s.clientHeight / z}px;transform:scale(${z})`; }
 function desk(s, c, state, w, ringOn) {
   s.dataset.w = w; if (s != big) pic(s, c);
   const d = document.createElement('div'); d.className = 'desk';
-  const roomy = w > 700, sh = c.shelfOn && roomy && document.createElement('div'); if (sh) d.append(sh);
+  const roomy = w > 700, sh = (c.shelfOn || COMPOSE.loose(c)) && roomy && document.createElement('div'); if (sh) d.append(sh);
   for (const p of ['bar', 'dock', ...(ringOn ? ['orbit'] : [])]) { const e = document.createElement('div'); draw(e, p, c, state); d.append(e); }
   s.replaceChildren(...(s == big && cfg.live && hero ? [hero.canvas, d] : [d])); ro.observe(s); size(s);
   if (sh) { sh._redraw = () => drawShelves(sh, c, state); sh._redraw(); if (s == big) { wireShelves(sh, () => say('In the app, this opens it.')); dragShelves(sh, { zoom: () => zoomOf(s), size: () => cfg.size, done: (k, v) => set({ spots: { ...cfg.spots, [k]: v } }) }); } }
   if (s == big) { d.append(yard.host); yard.size(d.clientWidth, d.clientHeight); yard.scale = c.size * c.petSize; yard.set(c.petOn ? c.pets : []); const f = d.querySelector('.dk,.tb'), z = zoomOf(s), b = d.getBoundingClientRect(), r = f?.getBoundingClientRect(); yard.ground = r ? [[(r.x - b.x) / z, (r.y - b.y) / z, r.width / z]] : []; }
-  else if (c.petOn && c.pets?.length) { const k = document.createElement('canvas'), z = 200 * c.size; k.width = k.height = 200; k.style.cssText = `position:absolute;width:${z}px;height:${z}px;left:9%;bottom:${-24 * c.size + (c.layout == 'taskbar' ? 44 : 0)}px`; d.append(k); const q = PETS.pose(k, c.pets[0]); document.fonts.ready.then(() => q.step(.02)); }
+  else if (c.petOn && c.pets?.length) { const k = document.createElement('canvas'), z = 200 * c.size; k.width = k.height = 200; k.style.cssText = `position:absolute;width:${z}px;height:${z}px;left:9%;bottom:${-24 * c.size + (COMPOSE.on(c, 'dock') && COMPOSE.shape(c, 'dock') == 'taskbar' ? 44 : 0)}px`; d.append(k); const q = PETS.pose(k, c.pets[0]); document.fonts.ready.then(() => q.step(.02)); }
 }
 const zoomOf = s => s.clientWidth / +s.dataset.w;
 let yard;
 const toggleRing = () => { ring = !ring; show(); };
-function fakeOpen(a) { const f = a.wins[0]; st.apps.forEach(w => w.focused = false); if (f && win == a.name) { st.apps = st.apps.filter(w => w != f); win = null; } else { if (!f) st.apps.push({ hwnd: Date.now(), title: a.name, key: a.key, name: a.name }); st.apps.find(w => w.key == a.key).focused = true; win = a.name; } if (cfg.layout == 'orbit') ring = false; show(true); }
+function fakeOpen(a) { const f = a.wins[0]; st.apps.forEach(w => w.focused = false); if (f && win == a.name) { st.apps = st.apps.filter(w => w != f); win = null; } else { if (!f) st.apps.push({ hwnd: Date.now(), title: a.name, key: a.key, name: a.name }); st.apps.find(w => w.key == a.key).focused = true; win = a.name; } if (COMPOSE.shape(cfg, 'top') == 'orbit') ring = false; show(true); }
 const TOG = [['wallpaper', 'Use the matching still wallpaper', 'Turns the living wallpaper off. Yours is backed up and returns when you quit. A slideshow returns as a still picture.'], ['autostart', 'Start with Windows', 'Loads quietly after you sign in.']];
 const TOG2 = [['solid', 'Always show, and shrink maximized windows to fit', 'When off, maximized windows fill the screen and the bar and dock step aside. Rest the pointer on their screen edge to bring them back.'], ['tint', 'Tint app icons', 'Recolours your real icons with the accent.'], ['h24', '24-hour clock', '']];
 function studio() {
@@ -218,17 +220,19 @@ function studio() {
   <div class="sws"><button class="ui" role="switch" id="sw-pt"><b>Pets on the desktop</b><span></span></button></div>
   <div class="two"><label>Pet size <span id="pzv"></span><input type="range" id="pz" min="0.6" max="1.8" step="0.1"></label><button class="ui" data-play="ball">Throw a ball</button><button class="ui" data-play="treat">Give a treat</button><button class="ui" data-play="trick">Do a trick</button></div><div class="gal petz" id="petz"></div></div>
   <div class="band" id="styles"><h2>Presets</h2><div class="gal" id="gal"></div></div>
+  <div class="band" id="parts"><h2>Single parts</h2><p>Use only the parts you like, and take each one from any template.</p><div class="parts">${Object.keys(COMPOSE.PARTS).map(MIXER.block).join('')}</div></div>
   <div class="band mix"><h2>Mix your own</h2><section><h3>Layout</h3><div class="seg" id="lay"></div></section><section><h3>Skin</h3><div class="sks" id="sks"></div></section>
   <section class="tune"><label>Accent colour<br><input type="color" id="ac"> <button class="ui" id="ac0">Use the skin’s</button></label><label>Size <span id="szv"></span><input type="range" id="sz" min="0.8" max="1.5" step="0.05"></label><label>Roundness <span id="rdv"></span><input type="range" id="rd" min="0" max="2" step="0.1"></label></section>
   ${tog(T ? TOG2 : TOG2.slice(2))}<section><h3>Keep this mix</h3><form class="acts" id="sv"><input type="text" id="svn" maxlength="30" placeholder="Name your preset" aria-label="Preset name"><button class="ui main">Save preset</button></form></section></div>
   <div class="band"><h2>Shortcuts${T ? '' : ' in the Windows app'}</h2><dl class="keys"><dt>Ctrl Alt →</dt><dd>Next style. Use ← for the previous one.</dd><dt>Ctrl Alt Space</dt><dd>Open the app ring at your pointer, in any layout.</dd><dt>Ctrl Alt S</dt><dd>Open this window.</dd><dt>Ctrl Alt T</dt><dd>Turn the Windows taskbar on or off.</dd><dt>Ctrl Alt B</dt><dd>Turn the bar and dock on or off.</dd></dl>${T ? '<p style="margin-top:20px"><button class="ui" id="qt">Quit and restore Windows</button></p>' : ''}</div><div id="say" role="status"></div>`;
   const $ = i => document.getElementById(i); big = $('big'); if (big) wire(big);
   const demo = demoState(); demo.media.playing = false;
+  MIXER.wire($('parts'), { cfg: () => cfg, all, set: p => set({ ...p, name: '' }) });
   let savedKey;
   const cards = () => {
-    const k = JSON.stringify([cfg.saved, cfg.live, cfg.clock, cfg.shelfOn, cfg.petOn, cfg.shelves]); if (k == savedKey) return; savedKey = k;
+    const k = JSON.stringify([cfg.saved, cfg.kept, COMPOSE.FLAGS.map(k => cfg[k]), (cfg.topOn && cfg.dockOn) || [COMPOSE.shape(cfg, 'top'), COMPOSE.shape(cfg, 'dock')]]); if (k == savedKey) return; savedKey = k;
     $('gal').innerHTML = all().map((p, i) => `<div class="cell"><button class="card" data-i="${i}"><span class="stage" style="display:block" aria-hidden="true" inert></span><b>${esc(p.name)}</b><small>${LAYOUTS[p.layout][0]}, ${SKINS[p.skin][0]}</small></button>${i >= PRESETS.length ? `<button class="ui del" data-del="${i - PRESETS.length}" aria-label="Delete ${esc(p.name)}">Delete</button>` : ''}</div>`).join('');
-    document.querySelectorAll('#gal .stage').forEach((s, i) => { const p = all()[i]; desk(s, { ...fill(p), shelfOn: cfg.shelfOn, petOn: cfg.petOn, shelves: p.shelves || cfg.shelves }, demo, cfg.shelfOn ? 1120 : 760, p.layout == 'orbit' && !cfg.live); });
+    document.querySelectorAll('#gal .stage').forEach((s, i) => { const p = all()[i], c = { ...cfg, ...COMPOSE.use(cfg, p), off: false, size: 1, petSize: 1, clockSize: 1, tint: false }; desk(s, c, demo, c.shelfOn || COMPOSE.loose(c) ? 1120 : 760, COMPOSE.on(c, 'top') && COMPOSE.shape(c, 'top') == 'orbit' && !c.live); });
   };
   $('lay').innerHTML = Object.entries(LAYOUTS).map(([k, [a, b]]) => `<button class="ui" data-l="${k}">${a}<small>${b}</small></button>`).join('');
   $('sks').innerHTML = Object.entries(SKINS).map(([k, [a]]) => `<button class="sw" data-s="${k}"><i style="background-image:url(${wall(k, 640, 400)})"></i>${a}</button>`).join('');
@@ -249,15 +253,16 @@ function studio() {
   if (big) { hero = new LIVE.Player(document.createElement('canvas'), { cap: 1600 }); if (!hero.ok) hero = null; else LIVE.ready.then(() => { hero.fonts = 1; hero.scene && cfg.live && hero.draw(); }); new IntersectionObserver(v => { heroSeen = v[0].isIntersecting; hero?.play(heroSeen && cfg.live && !still.matches); yard.play(heroSeen && !still.matches); }).observe(big); if (hero) setInterval(() => still.matches && cfg.live && hero.draw(), 5000); }
   let was = '';
   show = keep => {
-    LIVE.h24 = cfg.h24; cards(); $('nm').textContent = cfg.name || 'Your mix'; $('sub').textContent = `${LAYOUTS[cfg.layout][0]} with ${SKINS[cfg.skin][0]}. ${LAYOUTS[cfg.layout][1]}.` + (cfg.live ? ` Wallpaper: ${SCENES[sceneOf(cfg)].name}.` : '');
-    document.querySelectorAll('[data-scene]').forEach(b => b.setAttribute('aria-pressed', cfg.live && b.dataset.scene == sceneOf(cfg))); $('cz').value = cfg.clockSize; $('czv').textContent = Math.round(cfg.clockSize * 100) + '%'; $('auto').disabled = !cfg.scene;
+    LIVE.h24 = cfg.h24; cards(); $('nm').textContent = cfg.name || 'Your mix'; $('sub').textContent = `${LAYOUTS[cfg.layout][0]} with ${SKINS[cfg.skin][0]}. ${LAYOUTS[cfg.layout][1]}.` + (cfg.live ? ` Wallpaper: ${SCENES[COMPOSE.scene(cfg)].name}.` : '');
+    document.querySelectorAll('[data-scene]').forEach(b => b.setAttribute('aria-pressed', cfg.live && b.dataset.scene == COMPOSE.scene(cfg))); $('cz').value = cfg.clockSize; $('czv').textContent = Math.round(cfg.clockSize * 100) + '%'; $('auto').disabled = !cfg.scene && !cfg.parts?.wall;
     for (const [a, v] of [['shelf', cfg.shelf], ['place', cfg.place]]) document.querySelectorAll(`button[data-${a}]`).forEach(b => b.setAttribute('aria-pressed', b.dataset[a] == v)); document.querySelectorAll('[data-pet]').forEach(b => b.matches('.card') && b.setAttribute('aria-pressed', cfg.petOn && cfg.pets.includes(b.dataset.pet))); $('pz').value = cfg.petSize; $('pzv').textContent = Math.round(cfg.petSize * 100) + '%'; { const k = JSON.stringify([cfg.lists, st.shelves]); if (k != lists.was) { lists.was = k; lists(); } }
     document.querySelectorAll('#gal .card').forEach((c, i) => c.setAttribute('aria-pressed', all()[i].name == cfg.name));
     document.querySelectorAll('[data-l]').forEach(b => b.setAttribute('aria-pressed', b.dataset.l == cfg.layout)); document.querySelectorAll('[data-s]').forEach(b => b.setAttribute('aria-pressed', b.dataset.s == cfg.skin));
     $('ac').value = cfg.accent || SKINS[cfg.skin][1]; $('sz').value = cfg.size; $('rd').value = cfg.round; $('szv').textContent = Math.round(cfg.size * 100) + '%'; $('rdv').textContent = Math.round(cfg.round * 100) + '%';
+    MIXER.show($('parts'), cfg, all());
     document.querySelectorAll('[data-k]').forEach(i => i.checked = !!cfg[i.dataset.k]);
     for (const [i, on] of [['sw-tb', !cfg.hideTaskbar], ['sw-fc', !cfg.off], ['sw-lv', cfg.live], ['sw-ck', cfg.clock], ['sw-sh', cfg.shelfOn], ['sw-pt', cfg.petOn], ...Object.keys(SHELF_NAMES).map(k => ['sw-s-' + k, cfg.shelves[k]])]) { const b = $(i); if (b) { b.setAttribute('aria-checked', !!on); b.lastChild.textContent = on ? 'On' : 'Off'; } }
-    if (big) { if (was != cfg.layout + cfg.skin) { ring = cfg.layout == 'orbit' && keep !== true && !cfg.live; was = cfg.layout + cfg.skin; } const w = big.clientWidth < 600 ? 640 : cfg.shelfOn ? 1360 : 1120; big.style.aspectRatio = w == 640 ? '1' : '16/9'; desk(big, cfg, st, w, ring); if (!cfg.live && ring === false && keep !== true) big.querySelector('.isl')?.classList.add('open'); big.style.backgroundImage = `url(${wall(cfg.skin)})`; if (hero) { hero.clock = cfg.clock; hero.size = cfg.clockSize; if (cfg.live) { hero.show(sceneOf(cfg)); hero.draw(); } hero.play(heroSeen && cfg.live && !still.matches); } if (win) { const f = document.createElement('div'); f.className = 'fake'; f.innerHTML = '<b></b><p>Sample window. Click its icon again to close it.</p>'; f.firstChild.textContent = win; big.querySelector('.desk').prepend(f); } }
+    if (big) { const top = COMPOSE.of(cfg, 'top'), key = top.layout + top.skin + cfg.topOn; if (was != key) { ring = COMPOSE.on(cfg, 'top') && top.layout == 'orbit' && keep !== true && !cfg.live; was = key; } const w = big.clientWidth < 600 ? 640 : cfg.shelfOn || COMPOSE.loose(cfg) ? 1360 : 1120; big.style.aspectRatio = w == 640 ? '1' : '16/9'; desk(big, cfg, st, w, ring); if (!cfg.live && ring === false && keep !== true) big.querySelector('.isl')?.classList.add('open'); big.style.backgroundImage = `url(${wall(COMPOSE.of(cfg, 'wall').skin)})`; if (hero) { hero.clock = COMPOSE.inScene(cfg); hero.size = cfg.clockSize; if (cfg.live) { hero.show(COMPOSE.scene(cfg)); hero.draw(); } hero.play(heroSeen && cfg.live && !still.matches); } if (win) { const f = document.createElement('div'); f.className = 'fake'; f.innerHTML = '<b></b><p>Sample window. Click its icon again to close it.</p>'; f.firstChild.textContent = win; big.querySelector('.desk').prepend(f); } }
   };
   refresh = () => big && big.querySelectorAll('.fx').forEach(e => fillIn(e, cfg, st));
   r.addEventListener('click', e => {
@@ -265,13 +270,13 @@ function studio() {
     if (d.pet) { const has = cfg.petOn && cfg.pets.includes(d.pet), v = !cfg.petOn ? [d.pet] : has ? cfg.pets.filter(i => i != d.pet) : [...cfg.pets, d.pet].slice(-4); set({ pets: v, petOn: v.length > 0 }); } else if (d.shelf) set({ shelf: d.shelf, shelfOn: true, spots: {} }); else if (d.place) set({ place: d.place, spots: {} }); else if (d.play) { if (!cfg.petOn) return say('Turn pets on first.'); if (T) quiet(call('play', { what: d.play })); else if (d.play == 'trick') yard.pets.forEach(p => p.trick()); else yard.toy(d.play); if (big && big.getBoundingClientRect().bottom < 80) big.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
     else if (d.off) edit(d.off, l => l.filter((_, i) => i != +d.n)); else if (d.addb) addApp(d.addb); else if (d.auto) set({ lists: { ...cfg.lists, [d.auto]: null } }); else if (d.file || d.folder) call('pick', { folder: !!d.folder }).then(a => a && put(d.file || d.folder, a)).catch(() => {});
     else if (b.id == 'sw-sh') set({ shelfOn: !cfg.shelfOn }); else if (b.id == 'sw-pt') set({ petOn: !cfg.petOn, ...(!cfg.pets.length && { pets: ['byte'] }) }); else if (b.id.startsWith('sw-s-')) { const k = b.id.slice(5); set({ shelves: { ...cfg.shelves, [k]: !cfg.shelves[k] } }); }
-    else if (d.scene) set({ scene: d.scene, live: true, wallpaper: false }); else if (d.i) use(all()[+d.i]); else if (d.del) set({ saved: cfg.saved.filter((_, i) => i != +d.del) }); else if (d.l) set({ layout: d.l, name: '' }); else if (d.s) set({ skin: d.s, name: '', accent: null });
-    else if (b.id == 'nx') step(1); else if (b.id == 'pv') step(-1); else if (b.id == 'ac0') set({ accent: null }); else if (b.id == 'sw-tb') set({ hideTaskbar: !cfg.hideTaskbar }); else if (b.id == 'sw-fc') set({ off: !cfg.off }); else if (b.id == 'sw-lv') set({ live: !cfg.live, ...(!cfg.live && { wallpaper: false }) }); else if (b.id == 'sw-ck') set({ clock: !cfg.clock }); else if (b.id == 'auto') set({ scene: null }); else if (b.id == 'qt') call('quit');
+    else if (d.scene) set({ scene: d.scene, live: true, wallpaper: false }); else if (d.i) use(all()[+d.i]); else if (d.del) set({ saved: cfg.saved.filter((_, i) => i != +d.del) }); else if (d.l) set({ ...COMPOSE.whole(cfg, { layout: d.l }), name: '' }); else if (d.s) set({ ...COMPOSE.whole(cfg, { skin: d.s, accent: null }), name: '' });
+    else if (b.id == 'nx') step(1); else if (b.id == 'pv') step(-1); else if (b.id == 'ac0') set(COMPOSE.whole(cfg, { accent: null })); else if (b.id == 'sw-tb') set({ hideTaskbar: !cfg.hideTaskbar }); else if (b.id == 'sw-fc') set({ off: !cfg.off }); else if (b.id == 'sw-lv') set({ live: !cfg.live, ...(!cfg.live && { wallpaper: false }) }); else if (b.id == 'sw-ck') set(COMPOSE.turn(cfg, 'clock', !cfg.clock)); else if (b.id == 'auto') set({ scene: null, parts: { ...cfg.parts, wall: undefined } }); else if (b.id == 'qt') call('quit');
     if ((d.i || d.scene) && big && big.getBoundingClientRect().bottom < 80) big.scrollIntoView({ behavior: 'smooth', block: 'center' });
   });
   r.addEventListener('change', e => { const k = e.target.dataset.k; if (k) set({ [k]: e.target.checked, ...(k == 'wallpaper' && e.target.checked && { live: false }) }); });
-  let dt; r.addEventListener('input', e => { const p = { ac: ['accent', String], sz: ['size', Number], rd: ['round', Number], cz: ['clockSize', Number], pz: ['petSize', Number] }[e.target.id]; if (p) { clearTimeout(dt); const v = e.target.value; dt = setTimeout(() => set({ [p[0]]: p[1](v), ...(!['clockSize', 'petSize'].includes(p[0]) && { name: '' }) }), 90); } });
-  $('sv').addEventListener('submit', e => { e.preventDefault(); const name = $('svn').value.trim(); if (!name) return say('Type a name first.'); if (all().some(p => p.name == name)) return say('That name is taken. Try another.'); const { layout, skin, accent, round, scene, shelf, place, spots, shelves, pets } = cfg; $('svn').value = ''; set({ name, saved: [...cfg.saved, { name, layout, skin, accent, round, scene, shelf, place, spots, shelves, pets }] }); say(`Saved ${name}.`); });
+  let dt; r.addEventListener('input', e => { const p = { ac: ['accent', String], sz: ['size', Number], rd: ['round', Number], cz: ['clockSize', Number], pz: ['petSize', Number] }[e.target.id]; if (p) { clearTimeout(dt); const v = e.target.value; dt = setTimeout(() => set({ ...(p[0] == 'accent' ? COMPOSE.whole(cfg, { accent: v }) : { [p[0]]: p[1](v) }), ...(!['clockSize', 'petSize'].includes(p[0]) && { name: '' }) }), 90); } });
+  $('sv').addEventListener('submit', e => { e.preventDefault(); const name = $('svn').value.trim(); if (!name) return say('Type a name first.'); if (all().some(p => p.name == name)) return say('That name is taken. Try another.'); $('svn').value = ''; set({ name, saved: [...cfg.saved, COMPOSE.keep(cfg, name)] }); say(`Saved ${name}.`); });
   r.addEventListener('keydown', e => { if (e.key == 'Enter' && e.target.dataset.add) addApp(e.target.dataset.add); });
   addEventListener('keydown', e => { if (e.target.closest?.('input') || !['ArrowRight', 'ArrowLeft'].includes(e.key) || e.ctrlKey || e.altKey || e.metaKey) return; step(e.key == 'ArrowRight' ? 1 : -1); });
   if (big) { let bw = 0; new ResizeObserver(() => { const n = big.clientWidth < 600; if (n !== bw) { bw = n; show(true); } }).observe(big); setInterval(refresh, 5000); }

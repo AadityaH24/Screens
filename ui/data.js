@@ -24,7 +24,7 @@ const SHELVES = {
 };
 const PLACES = { right: 'Right side', bottom: 'Above the dock', sides: 'Both sides', left: 'Left side' };
 const SHELF_NAMES = { games: 'Games', work: 'Work', recent: 'Recent' };
-const DEFAULTS = { ...PRESETS[0], accent: null, size: 1, round: 1, off: false, solid: false, tint: false, h24: true, hideTaskbar: false, wallpaper: false, live: false, scene: null, clock: true, clockSize: 1, shelfOn: true, shelves: { games: true, work: true, recent: true }, spots: {}, lists: {}, petOn: true, petSize: 1, autostart: false, pins: null, saved: [] };
+const DEFAULTS = { ...PRESETS[0], accent: null, size: 1, round: 1, off: false, topOn: true, dockOn: true, parts: {}, clockFree: false, kept: null, solid: false, tint: false, h24: true, hideTaskbar: false, wallpaper: false, live: false, scene: null, clock: true, clockSize: 1, shelfOn: true, shelves: { games: true, work: true, recent: true }, spots: {}, lists: {}, petOn: true, petSize: 1, autostart: false, pins: null, saved: [] };
 
 // Settings saved by an earlier version have no shelves or pet yet, so take those from the matching preset.
 const fill = c => ({ ...DEFAULTS, ...((p => p && { shelf: p.shelf, place: p.place, pets: p.pets })(PRESETS.find(p => p.name == c?.name) || PRESETS.find(p => p.skin == c?.skin))), ...c });

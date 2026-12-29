@@ -96,7 +96,7 @@ vec3 scene(vec2 p){vec3 c=mix(vec3(.004,.035,.11),vec3(.02,.36,.50),S(-.55,.62,p
  for(int L=0;L<2;L++){float l=float(L);vec2 q=p*(12.+l*10.)+vec2(sin(T*.1+l)*.6,-T*(.10+.05*l));vec2 i=floor(q),r=h22(i+l*9.);c+=vec3(.6,1.,.95)*S(.07,.0,length(fract(q)-.2-r*.6))*step(.70,r.x)*(.25+.35*sin(T*.7+r.y*30.));}
  return c*(1.-.35*dot(p,p));}` },
 
-  space: { name: 'Orbital', note: 'A drifting nebula where planets tell the time: the near one is the hour, the far one the minute.', at: [0, 0], glow: .02, soft: 1,
+  space: { name: 'Orbital', note: 'A drifting nebula where planets tell the time: the near one is the hour, the far one the minute.', alone: 3.5, at: [0, 0], glow: .02, soft: 1,
     text: d => [say2('Rethink', .062, .0, { w: 700, ls: .02, t: tm(d) }), say2('Rethink', .021, -.05, { w: 500, g: 1, ls: .05, t: dt(d, { weekday: 'short', day: 'numeric', month: 'short' }) })],
     fs: `vec3 ball(vec3 c,vec2 p,vec2 q,float r,vec3 a,vec3 b,float sd){vec2 d=(p-q)/r;float l=length(d);if(l<1.02){vec3 n=vec3(d,sqrt(max(0.,1.-l*l)));vec2 L=normalize(-q);float li=clamp(dot(n,normalize(vec3(L,.55)))*1.15,0.03,1.);float bd=fbm(vec2(d.y*3.4+.5*ns(d*4.+sd),d.x*.7+T*.03+sd));vec3 z=mix(a,b,S(.25,.70,bd))*li;z+=a*pow(1.-n.z,3.)*li*.6;c=mix(c,z,S(1.02,.98,l));}c+=a*.16*exp(-max(l-1.,0.)*3.2)*step(1.,l);return c;}
 float ringl(float d,float r){return S(px(),0.,abs(d-r));}
@@ -177,7 +177,7 @@ vec3 scene(vec2 p){float n=4.;vec2 q=p*n+vec2(0,.5);vec2 i=floor(q),f=fract(q)-.
  vec2 near=abs(p-A)/Z;if(near.x<.75&&near.y<.40)for(int i=0;i<22;i++){if(hit>.999)break;float d=float(i)/21.;float z=(d-.5)*.075;vec2 q=p-A-o;float per=1.+(q.x*sin(yw)*.55+q.y*sin(pt)*.5);q*=per;q.x=(q.x-z*sin(yw)*1.25)/cos(yw);q.y=(q.y-z*sin(pt)*1.25)/cos(pt);float k=ck(q+A).r;float m=S(.4,.6,k)*(1.-hit);if(m>0.){vec3 sd=mix(vec3(.0,.62,.62),vec3(.0,.18,.24),d);if(i==0){float u=q.y/Z/.13;sd=mix(vec3(.0,.70,.70),vec3(.80,1.,.93),S(-1.,1.1,u+.9*sin(q.x*3.+T*.8)*.35));sd+=.35*S(.10,.0,abs(q.x*.8+q.y-.55*sin(T*.4)));}col+=sd*m;hit+=m;}}
  return mix(c,col/max(hit,.001),clamp(hit,0.,1.));}` },
 
-  gears: { name: 'Clockwork', note: 'A working movement on drafting paper. The gears turn and the hands keep real time.', at: [0, 0], glow: .006,
+  gears: { name: 'Clockwork', note: 'A working movement on drafting paper. The gears turn and the hands keep real time.', dial: 1, at: [0, 0], glow: .006,
     text: d => [say2('JetBrains', .040, -.135, { w: 600, t: tm(d) }), say2('JetBrains', .0185, -.177, { w: 500, g: 1, t: dt(d, { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' }).toUpperCase() })],
     fs: `float ln(float d,float w){return S(w+px(),w-.2*px(),abs(d));}
 float gear(vec2 p,float r,float n,float a,out float in_){float d=length(p);if(d>r*1.3+.02){in_=0.;return 0.;}float t=atan(p.y,p.x)+a;float w=cos(t*n);float R1=r+.0125*clamp(w*2.6,-1.,1.);in_=S(R1+px(),R1-px(),d);float gr=abs(cos(t*n)*2.6)<1.?.0125*2.6*n*sin(t*n)/d:0.;float k=ln((d-R1)/sqrt(1.+gr*gr),.0013);k=max(k,ln(d-r*.80,.0008)*.7);k=max(k,ln(d-r*.20,.0010));k=max(k,ln(d-r*.08,.0014));float m=6.;float u=mod(t,2.*PI/m)-PI/m;vec2 q=d*vec2(cos(u),sin(u));float h=length(q-vec2(r*.50,0))-r*.175;k=max(k,ln(h,.0010));return k;}
@@ -197,15 +197,36 @@ const sceneOf = c => SCENES[c.scene] ? c.scene : SCENE_OF[c.skin] || 'aurora';
 const LIVE = (() => {
   const FONTS = { Rethink: 'Rethink', Caveat: 'Caveat', Monoton: 'Monoton', Orbitron: 'Orbitron', Josefin: 'Josefin', Gilda: 'Gilda', Comfortaa: 'Comfortaa', Archivo: 'Archivo', Pixelify: 'Pixelify', Nunito: 'Nunito', Cormorant: 'Cormorant', Marcellus: 'Marcellus', JetBrains: 'JetBrains' };
   const L = { h24: true };
+  // Set one line of a clock on a W by H screen. Returns its box; `ink` false only measures.
+  function put(c, o, W, H, ink) {
+    let z = o.s * H; const font = z => `${o.f == 'Cormorant' ? 'italic ' : ''}${o.w} ${z}px ${FONTS[o.f]},sans-serif`; c.textBaseline = 'alphabetic'; c.textAlign = o.al; c.font = font(z); c.letterSpacing = o.ls * z + 'px';
+    const wide = c.measureText(o.t).width, max = W * .88; if (wide > max) { z *= max / wide; c.font = font(z); c.letterSpacing = o.ls * z + 'px'; }
+    // Centre on the figures themselves, because fonts place them differently within the line.
+    const m = c.measureText(/^[\d:]+$/.test(o.t) ? '08' : 'Hx'), x = W / 2 + o.x * H + o.ls * z / 2, y = H / 2 - o.y * H + (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2, b = c.measureText(o.t);
+    if (ink) { c.fillStyle = ink; c.fillText(o.t, x, y); }
+    return [x - b.actualBoundingBoxLeft, y - b.actualBoundingBoxAscent, x + b.actualBoundingBoxRight, y + b.actualBoundingBoxDescent];
+  }
+  // A scene's clock without the scene, for use over any wallpaper: white with a soft shadow, cut to size.
+  // Returns where its middle belongs, as a share of the screen.
+  L.loose = (canvas, k, W, H, size, now = new Date()) => {
+    const s = SCENES[k], c = canvas.getContext('2d'), d = devicePixelRatio, v = s.text(now), w = W * d, h = H * d, B = [1e9, 1e9, -1e9, -1e9], grow = b => { B[0] = Math.min(B[0], b[0]); B[1] = Math.min(B[1], b[1]); B[2] = Math.max(B[2], b[2]); B[3] = Math.max(B[3], b[3]); };
+    v.forEach(o => grow(put(c, o, w, h))); const R = .33 * h; if (s.dial) grow([w / 2 - R, h / 2 - R, w / 2 + R, h / 2 + R]);
+    const pad = .02 * h, bw = B[2] - B[0] + 2 * pad, bh = B[3] - B[1] + 2 * pad, z = Math.min(size * (s.alone || 1), w / bw, h / bh);
+    canvas.width = Math.ceil(bw * z); canvas.height = Math.ceil(bh * z); canvas.style.width = canvas.width / d + 'px'; canvas.style.height = canvas.height / d + 'px';
+    c.scale(z, z); c.translate(pad - B[0], pad - B[1]); c.shadowColor = '#000b'; c.shadowBlur = .012 * h * z; c.shadowOffsetY = .002 * h * z;
+    if (s.dial) {
+      const line = (a, r0, r1, t) => { c.lineWidth = t * h; c.beginPath(); c.moveTo(w / 2 + Math.sin(a) * r0 * h, h / 2 - Math.cos(a) * r0 * h); c.lineTo(w / 2 + Math.sin(a) * r1 * h, h / 2 - Math.cos(a) * r1 * h); c.stroke(); }, T = 2 * Math.PI, m = now.getMinutes() / 60;
+      c.strokeStyle = '#fff'; c.lineCap = 'round'; c.lineWidth = .004 * h; c.beginPath(); c.arc(w / 2, h / 2, R - .002 * h, 0, T); c.stroke();
+      for (let i = 0; i < 60; i++) line(i / 60 * T, i % 5 ? .300 : .278, .315, i % 5 ? .0016 : .006);
+      line((now.getHours() % 12 + m) / 12 * T, -.035, .165, .015); line(m * T, -.045, .255, .010);
+    }
+    v.forEach(o => put(c, o, w, h, '#fff'));
+    const [ax, ay] = s.at, cx = (B[0] + B[2]) / 2 / h - w / h / 2, cy = .5 - (B[1] + B[3]) / 2 / h;
+    return [.5 + (ax + (cx - ax) * z) * h / w, .5 - (ay + (cy - ay) * z)];
+  };
   function face(c, s, d) {
-    const W = c.canvas.width, H = c.canvas.height; c.globalCompositeOperation = 'source-over'; c.filter = 'none'; c.fillStyle = '#000'; c.fillRect(0, 0, W, H); c.globalCompositeOperation = 'lighter'; c.textBaseline = 'alphabetic';
-    const put = (o, col) => {
-      let z = o.s * H; const font = z => `${o.f == 'Cormorant' ? 'italic ' : ''}${o.w} ${z}px ${FONTS[o.f]},sans-serif`; c.textAlign = o.al; c.font = font(z); c.letterSpacing = o.ls * z + 'px';
-      const wide = c.measureText(o.t).width, max = W * .88; if (wide > max) { z *= max / wide; c.font = font(z); c.letterSpacing = o.ls * z + 'px'; }
-      // Centre on the figures themselves, because fonts place them differently within the line.
-      const m = c.measureText(/^[\d:]+$/.test(o.t) ? '08' : 'Hx'); c.fillStyle = col; c.fillText(o.t, W / 2 + o.x * H + o.ls * z / 2, H / 2 - o.y * H + (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2);
-    };
-    const v = s.text(d); v.forEach(o => put(o, o.g ? '#0f0' : '#f00')); c.filter = `blur(${s.glow * H}px)`; v.forEach(o => put(o, '#00f')); c.filter = 'none';
+    const W = c.canvas.width, H = c.canvas.height; c.globalCompositeOperation = 'source-over'; c.filter = 'none'; c.fillStyle = '#000'; c.fillRect(0, 0, W, H); c.globalCompositeOperation = 'lighter';
+    const v = s.text(d); v.forEach(o => put(c, o, W, H, o.g ? '#0f0' : '#f00')); c.filter = `blur(${s.glow * H}px)`; v.forEach(o => put(c, o, W, H, '#00f')); c.filter = 'none';
   }
   // One canvas showing one scene at a time.
   L.Player = class {
