@@ -21,6 +21,8 @@ struct Changed {
     reserved: HashMap<String, (u32, [i32; 4])>,
     parts: HashMap<String, Part>,
     cover: win::Cover,
+    /// Ordinary windows together hide the desktop, as when two sit side by side.
+    hidden: bool,
     keep_clear: bool,
     /// Name and small picture of the living wallpaper that is showing.
     still: Option<(String, Vec<u8>)>,
@@ -205,13 +207,14 @@ fn taskbar(app: &AppHandle, hide: bool) {
 }
 // ---------- the living wallpaper ----------
 
-/// Play only while the desktop can be seen, and more slowly on battery.
+/// Play only while someone can see the desktop, and more slowly on battery. With nobody at the PC it stands still, but its clock is kept right.
 fn run_state(app: &AppHandle) -> Value {
     let st: St = app.state();
-    let on = st.lock().unwrap().cover == win::Cover::None;
+    let seen = { let c = st.lock().unwrap(); c.cover == win::Cover::None && !c.hidden } && !win::dark();
+    let away = win::away();
     let live: State<Mutex<Live>> = app.state();
     let eco = { let l = live.lock().unwrap(); l.stats.battery.is_some() && !l.stats.charging };
-    json!({ "on": on, "eco": eco })
+    json!({ "on": seen && !away, "clock": seen && away, "eco": eco })
 }
 /// Open or close the wallpaper window to match the settings.
 fn living(app: &AppHandle, on: bool) {
@@ -592,7 +595,9 @@ fn watch(app: AppHandle) {
     let (mut next, mut rounds, mut seen) = (Instant::now(), 0u32, Instant::now());
     loop {
         let mut woke = vec![];
-        if let Ok(w) = rx.recv_timeout(next.saturating_duration_since(Instant::now())) {
+        // The wallpaper stands still while nobody is there, so notice soon when they are back.
+        let nap = if play["clock"] == true { Duration::from_millis(500) } else { ROUND };
+        if let Ok(w) = rx.recv_timeout(next.saturating_duration_since(Instant::now()).min(nap)) {
             woke.push(w);
             // One action raises a burst of events; let it settle and look once. Some programs change
             // their title many times a second, so never look more than four times a second.
@@ -606,7 +611,7 @@ fn watch(app: AppHandle) {
 
         if round || has(win::Wake::Windows) {
             seen = Instant::now();
-            let (now, cover) = win::windows_open(&mut names);
+            let (now, cover, hidden) = win::windows_open(&mut names);
             let changed = { let mut l = live.lock().unwrap(); let x = l.apps != now; if x { l.apps = now.clone(); } x };
             if changed { tell(&app, "apps", now); }
             let st: St = app.state();
@@ -620,6 +625,7 @@ fn watch(app: AppHandle) {
             }
             // `follow` shows and hides the parts to match.
             c.cover = cover;
+            c.hidden = hidden;
             drop(c);
             if let Some(w) = app.get_webview_window("shelf").filter(|w| win::shown(hwnd(w))) { win::above_desktop(hwnd(&w)); }
             if again { tell_all(&app, "relayout", Value::Null); }
@@ -686,9 +692,9 @@ fn selftest(file: &str) {
     win::hide_taskbar();
     let hidden = win::visible_taskbar_rect().is_none();
     win::restore_taskbar(state);
-    let (wins, cover) = win::windows_open(&mut Default::default());
+    let (wins, cover, covered) = win::windows_open(&mut Default::default());
     let r = json!({ "packaged": win::packaged(), "package_folder": win::package_folder(), "starts_with_windows": startup, "at_sign_in": win::started_at_sign_in(), "shelves": shelves::load(), "apps": shelves::apps().len(), "desktop": win::desktop_test(), "events": events, "stats": win::stats(&mut cpu, 0, true), "taskbar_state": state, "hidden": hidden, "state_after": win::taskbar_state(), "windows": wins, "pins": win::taskbar_pins(),
-        "explorer_icon_bytes": win::icon_png(r"C:\Windows\explorer.exe").map(|b| b.len()), "media": win::MediaWatch::new(tx).ok().and_then(|m| m.read(None)).is_some(), "wallpaper": win::wallpaper(), "cover": cover, "pointer": win::pointer() });
+        "explorer_icon_bytes": win::icon_png(r"C:\Windows\explorer.exe").map(|b| b.len()), "media": win::MediaWatch::new(tx).ok().and_then(|m| m.read(None)).is_some(), "wallpaper": win::wallpaper(), "cover": cover, "desktop_hidden": covered, "dark": win::dark(), "pointer": win::pointer() });
     let _ = fs::write(file, serde_json::to_vec_pretty(&r).unwrap());
 }
 

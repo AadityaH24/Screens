@@ -19,7 +19,7 @@ Screens gives your desktop a new look, and changes it with one shortcut.
 Pick from 15 presets, from a floating glass island to a neon city, a pixel town or a paper-and-ink desk. Or mix any of 7 layouts with any of 15 skins, choose your own colour, size and roundness, and save the result.
 
 LIVING WALLPAPERS
-16 moving scenes, each with a clock drawn into it: written in fog, pressed into sand, made of cloud. They stop behind maximized windows and fullscreen games, and slow down on battery.
+16 moving scenes, each with a clock drawn into it: written in fog, pressed into sand, made of cloud. They stop when windows cover the desktop, during fullscreen games and while you are away, and slow down on battery.
 
 APP SHELVES
 Games, Work and Recent sit on your desktop in five designs. Drag them wherever you like.

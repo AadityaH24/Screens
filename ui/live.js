@@ -25,8 +25,10 @@ const dt = (d, o = { weekday: 'long', day: 'numeric', month: 'long' }) => d.toLo
 const NUM = ['twelve', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven'];
 const words = d => { const m = Math.round(d.getMinutes() / 5) * 5 % 60, h = d.getHours() + (d.getMinutes() > 32 ? 1 : 0), H = NUM[h % 12], t = { 5: 'five', 10: 'ten', 15: 'quarter', 20: 'twenty', 25: 'twenty-five' }; return m == 0 ? [H, 'o’clock'] : m == 30 ? ['half past', H] : m < 30 ? [t[m] + ' past', H] : [t[60 - m] + ' to', H]; };
 
+// soft = nothing in it has sharp edges, so it is drawn 1280 pixels wide at most and enlarged.
+const SOFT = 1280;
 const SCENES = {
-  silk: { name: 'Liquid Silk', note: 'Folds of colour that never repeat. The clock is cut from clear glass.', at: [0, .03], glow: .012,
+  silk: { name: 'Liquid Silk', note: 'Folds of colour that never repeat. The clock is cut from clear glass.', at: [0, .03], glow: .012, soft: 1,
     text: d => [say2('Rethink', .36, .06, { w: 800, ls: -.05, t: tm(d) }), say2('Rethink', .042, -.17, { w: 600, g: 1, t: dt(d) })],
     fs: `vec3 silk(vec2 p){float t=T*.05;vec2 q=p*1.1;q+=.55*vec2(sin(q.y*1.7+t*2.1),cos(q.x*1.5-t*1.7));q+=.35*vec2(sin(q.y*2.9-t*1.3+1.),cos(q.x*2.3+t*2.3));q+=.18*vec2(sin(q.y*5.1+t),cos(q.x*4.7-t*1.1));
  float a=.5+.5*sin(q.x*1.9+t),b=.5+.5*sin(q.y*2.1-t*1.4+q.x),f=sin((q.x+q.y)*3.4+t*2.);
@@ -35,7 +37,7 @@ const SCENES = {
 vec3 scene(vec2 p){vec3 c=silk(p);float e=.004;float b=ck(p).b;vec2 n=vec2(ck(p+vec2(e,0)).b-ck(p-vec2(e,0)).b,ck(p+vec2(0,e)).b-ck(p-vec2(0,e)).b);vec3 k=ck(p);
  c*=1.-(.28+.17*step(p.y,-.1))*S(0.,.6,ck(p+vec2(-.006,.012)).b)*(1.-k.r);c*=1.-.22*S(.28,.02,abs(p.x))*S(.06,.0,abs(p.y+.17))*C;vec3 g=silk(p*.82-n*.5)*.50+.52+max(dot(n,vec2(-.7,1.)),0.)*.7;c=mix(c,g,k.r*.94);return mix(c,vec3(1),k.g*.95);}` },
 
-  rain: { name: 'Rain on Glass', note: 'City lights blurred through a wet window. The time is written in the fog with a finger.', at: [0, .06], glow: .008,
+  rain: { name: 'Rain on Glass', note: 'City lights blurred through a wet window. The time is written in the fog with a finger.', at: [0, .06], glow: .008, soft: 1,
     text: d => [say2('Caveat', .42, .09, { w: 700, ls: .01, t: tm(d) }), say2('Caveat', .10, -.16, { w: 700, g: 1, t: dt(d) })],
     fs: `vec3 city(vec2 p){vec3 c=mix(vec3(.10,.075,.10),vec3(.02,.035,.075),S(-.4,.5,p.y));
  for(int L=0;L<4;L++){float l=float(L),s=2.6+l*1.7;vec2 q=p*s+vec2(l*3.7+T*.012*(l-1.5),l*1.3),i=floor(q),f=fract(q)-.5;vec2 r=h22(i+l*17.);float d=length(f-(r-.5)*.42);
@@ -62,7 +64,7 @@ vec3 scene(vec2 p){float H=-.13;vec3 c;if(p.y>H){c=sky(p);}else{float z=.16/(H-p
  c=mix(vec3(.05,.015,.13),vec3(.55,.10,.42),exp(-(H-p.y)*9.)*.7);vec2 m=vec2(p.x+.004*sin(p.y*140.+T*3.),2.*H-p.y);c+=vec3(1.,.25,.6)*S(.26,.0,abs(p.x))*exp(-(H-p.y)*6.)*.22;c+=vec3(.05,.85,1.)*max(l.x,l.y)*v*.85;c+=vec3(1.,.3,.75)*ck(m+vec2(0,.02)).b*.45;}
  c+=vec3(1.,.9,.95)*exp(-abs(p.y-H)*170.)*.55;vec3 k=ck(p);float fl=.93+.07*step(.06,fract(T*.37))*step(.03,fract(T*.91));c=mix(c,c*.16+vec3(.10,.0,.16),S(.0,.34,k.b)*.86*step(H,p.y)*(1.-k.g));c+=vec3(1.,.12,.55)*k.b*.95*fl;c=mix(c,vec3(1.,.90,.96),k.r*fl);c=mix(c,vec3(.55,.97,1.),k.g);return c;}` },
 
-  aurora: { name: 'Northern Lights', note: 'Curtains of light over a still lake. The clock takes its colour from the sky.', at: [0, .15], glow: .03,
+  aurora: { name: 'Northern Lights', note: 'Curtains of light over a still lake. The clock takes its colour from the sky.', at: [0, .15], glow: .03, soft: 1,
     text: d => [say2('Josefin', .27, .165, { w: 200, ls: .03, t: tm(d) }), say2('Josefin', .034, .0, { w: 400, g: 1, ls: .32, t: dt(d).toUpperCase() })],
     fs: `vec3 au(vec2 p){vec3 c=vec3(0);for(int i=0;i<3;i++){float l=float(i),t=T*(.05+.015*l);float x=p.x*(1.+.25*l)+l*4.;float y=-.06+l*.10+.13*sin(x*1.5+t*1.6+l)+.07*sin(x*3.7-t*2.3)+.05*n1(x*4.+t*3.);float d=p.y-y;float ray=.45+.55*n1(x*24.+3.*sin(t*2.+x*2.))*(.55+.45*n1(x*70.-t*9.));float I=S(-.03,.015,d)*exp(-max(d,0.)*(5.6-l*.9))*ray;I*=.35+.65*n1(x*1.7-t*2.+l*7.);
  c+=I*mix(mix(vec3(.15,1.,.55),vec3(.10,.85,.75),l*.5),vec3(.62,.25,.95),S(.03,.34,d));}return c;}
@@ -72,7 +74,7 @@ vec3 sky(vec2 p){vec3 a=au(p);vec3 c=mix(vec3(.02,.10,.15),vec3(.008,.018,.055),
  float x=p.x*38.,i2=floor(x),f=abs(fract(x)-.5),H=-.205+(.022+.055*h1(i2)*S(.15,.85,abs(p.x)));float tr=H-f*.16-.004*abs(fract(p.y*130.)-.5);c=mix(c,vec3(.004,.014,.022),S(-px(),px(),tr-p.y));return c;}
 vec3 scene(vec2 p){float H=-.215;if(p.y>H)return sky(p);float d=H-p.y;vec2 q=vec2(p.x+(ns(vec2(p.x*5.,p.y*70.+T*.6))-.5)*(.012+d*.10),2.*H-p.y+(ns(vec2(p.x*9.,p.y*46.-T*.45))-.5)*(.01+d*.08));return sky(q)*(.62-.6*d)+vec3(.0,.012,.02)+vec3(.05,.16,.15)*exp(-d*240.);}` },
 
-  peaks: { name: 'Misty Peaks', note: 'Sunrise fog between mountains and drifting maple leaves. The clock stands behind the ridges.', at: [0, .13], glow: .02,
+  peaks: { name: 'Misty Peaks', note: 'Sunrise fog between mountains and drifting maple leaves. The clock stands behind the ridges.', at: [0, .13], glow: .02, soft: 1,
     text: d => [say2('Gilda', .40, .175, { ls: .01, t: tm(d) }), say2('Gilda', .036, .405, { g: 1, ls: .12, t: dt(d) })],
     fs: `float rg(float x,float s,float f){return n1(x*f+s)*.62+n1(x*f*2.3+s*3.)*.26+n1(x*f*6.1+s)*.09+n1(x*f*17.+s)*.03;}
 vec3 land(vec2 p){vec3 c=mix(vec3(1.,.80,.62),vec3(.93,.52,.45),S(-.05,.3,p.y));c=mix(c,vec3(.42,.36,.52),S(.18,.62,p.y));vec2 s=p-vec2(.60,.19);float d=length(s);c+=vec3(1.,.75,.45)*.35*exp(-d*4.5);c=mix(c,vec3(1.,.96,.86),S(.076,.073,d));
@@ -82,19 +84,19 @@ vec3 leaf(vec2 p,vec3 c){for(int L=0;L<3;L++){float l=float(L),s=3.2+l*1.7;vec2 
 vec3 scene(vec2 p){float H=-.30;vec3 c;if(p.y>H)c=land(p);else{float d=H-p.y;float w=ns(vec2(p.x*4.,p.y*85.+T*.7))-.5;c=land(vec2(p.x+w*(.006+d*.09),2.*H-p.y+w*.03));c=mix(c,vec3(.55,.38,.46),.30+d*.8);c+=vec3(1.,.8,.6)*S(.32,.5,w)*exp(-abs(p.x-.6)*5.)*.7;}
  c=mix(c,vec3(1.,.84,.72),.35*exp(-abs(p.y-H)*28.));return leaf(p,c);}` },
 
-  sea: { name: 'Jellyfish Deep', note: 'Sunbeams, plankton and slow jellyfish. The clock sways with the current.', at: [0, .05], glow: .025,
+  sea: { name: 'Jellyfish Deep', note: 'Sunbeams, plankton and slow jellyfish. The clock sways with the current.', at: [0, .05], glow: .025, soft: 1,
     text: d => [say2('Comfortaa', .30, .07, { w: 500, t: tm(d) }), say2('Comfortaa', .038, -.125, { w: 500, g: 1, ls: .06, t: dt(d) })],
-    fs: `vec4 jel(vec2 p,float s,float t){p/=s;float pu=.5+.5*sin(t*1.7);p.y-=.12*sin(t*1.7+.6);float w=.98-.13*pu,hh=.72+.14*pu;vec2 q=vec2(p.x/w,p.y/hh);float d=length(q);float rim=.03*cos(q.x*22.);float bell=S(1.02,.97,d)*S(-.12+rim,-.06+rim,q.y);float edge=S(.60,1.,d)*bell;float rib=pow(abs(sin(atan(q.x,q.y+.35)*8.)),10.)*bell*S(.15,.9,d);
+    fs: `vec4 jel(vec2 p,float s,float t){p/=s;float pu=.5+.5*sin(t*1.7);p.y-=.12*sin(t*1.7+.6);float glow=exp(-length(p-vec2(0,.2))*1.7)*.55;if(abs(p.x)>1.05||p.y>1.05||p.y<-2.65)return vec4(0,0,0,glow);float w=.98-.13*pu,hh=.72+.14*pu;vec2 q=vec2(p.x/w,p.y/hh);float d=length(q);float rim=.03*cos(q.x*22.);float bell=S(1.02,.97,d)*S(-.12+rim,-.06+rim,q.y);float edge=S(.60,1.,d)*bell;float rib=pow(abs(sin(atan(q.x,q.y+.35)*8.)),10.)*bell*S(.15,.9,d);
  float ten=0.;for(int i=0;i<7;i++){float k=float(i)-3.;float y=-p.y;float x=k*.24*w*(1.-.05*y)+.13*sin(y*2.3-t*1.5+k*1.3)*S(.0,1.4,y);float L=2.1+.5*sin(k*3.);ten+=S(.045,.0,abs(p.x-x))*S(-.02,.1,y)*S(L,.3,y)*(mod(float(i),2.)<.5?1.:.6);}
  float arm=0.;for(int i=0;i<3;i++){float k=float(i)-1.;float y=-p.y;float x=k*.17+.10*sin(y*4.2-t*1.9+k*2.);arm+=S(.12+.03*sin(y*17.+k),.0,abs(p.x-x))*S(.0,.12,y)*S(1.35,.2,y);}
- float glow=exp(-length(p-vec2(0,.2))*1.7)*.55;return vec4(bell*.30+edge*.55+rib*.22,ten*.32,arm*.30,glow);}
+ return vec4(bell*.30+edge*.55+rib*.22,ten*.32,arm*.30,glow);}
 vec3 scene(vec2 p){vec3 c=mix(vec3(.004,.035,.11),vec3(.02,.36,.50),S(-.55,.62,p.y+.06*sin(p.x*2.)));vec2 o=vec2(.25,.95);vec2 v=p-o;float a=atan(v.x,-v.y);float ray=n1(a*13.+T*.10)*n1(a*29.-T*.14);c+=vec3(.28,.75,.72)*ray*S(1.7,.15,length(v))*.62;
  vec2 u=p+.0055*vec2(sin(p.y*17.+T*1.1),sin(p.x*13.+T*.9));vec3 k=ck(u);c+=vec3(.1,.7,.75)*k.b*.32;c=mix(c,mix(vec3(.50,.93,.92),vec3(.93,1.,.97),S(-.05,.2,p.y)+ray*.6),k.r*.90);c=mix(c,vec3(.72,.97,.95),k.g*.9);
  for(int i=0;i<4;i++){float l=float(i);float sz=l<.5?.125:l<1.5?.072:l<2.5?.050:.035;vec2 q=vec2((l<.5?-.52:l<1.5?.60:l<2.5?.34:-.20)+.05*sin(T*.11+l*2.),(l<.5?-.06:l<1.5?.17:l<2.5?-.25:.32)+.06*sin(T*.13+l*1.7));vec4 j=jel((p-q)*rot(.22*sin(T*.17+l*2.)+(l-1.)*.12),sz,T*(.8+.1*l)+l*2.);vec3 z=l<.5?vec3(1.,.50,.78):l<1.5?vec3(.62,.60,1.):l<2.5?vec3(1.,.70,.52):vec3(.45,.9,1.);float f=l<.5?1.:.75;c=c*(1.-j.x*.35*f)+z*(j.x+j.y+j.z+j.w*.42)*f;}
  for(int L=0;L<2;L++){float l=float(L);vec2 q=p*(12.+l*10.)+vec2(sin(T*.1+l)*.6,-T*(.10+.05*l));vec2 i=floor(q),r=h22(i+l*9.);c+=vec3(.6,1.,.95)*S(.07,.0,length(fract(q)-.2-r*.6))*step(.70,r.x)*(.25+.35*sin(T*.7+r.y*30.));}
  return c*(1.-.35*dot(p,p));}` },
 
-  space: { name: 'Orbital', note: 'A drifting nebula where planets tell the time: the near one is the hour, the far one the minute.', at: [0, 0], glow: .02,
+  space: { name: 'Orbital', note: 'A drifting nebula where planets tell the time: the near one is the hour, the far one the minute.', at: [0, 0], glow: .02, soft: 1,
     text: d => [say2('Rethink', .062, .0, { w: 700, ls: .02, t: tm(d) }), say2('Rethink', .021, -.05, { w: 500, g: 1, ls: .05, t: dt(d, { weekday: 'short', day: 'numeric', month: 'short' }) })],
     fs: `vec3 ball(vec3 c,vec2 p,vec2 q,float r,vec3 a,vec3 b,float sd){vec2 d=(p-q)/r;float l=length(d);if(l<1.02){vec3 n=vec3(d,sqrt(max(0.,1.-l*l)));vec2 L=normalize(-q);float li=clamp(dot(n,normalize(vec3(L,.55)))*1.15,0.03,1.);float bd=fbm(vec2(d.y*3.4+.5*ns(d*4.+sd),d.x*.7+T*.03+sd));vec3 z=mix(a,b,S(.25,.70,bd))*li;z+=a*pow(1.-n.z,3.)*li*.6;c=mix(c,z,S(1.02,.98,l));}c+=a*.16*exp(-max(l-1.,0.)*3.2)*step(1.,l);return c;}
 float ringl(float d,float r){return S(px(),0.,abs(d-r));}
@@ -125,7 +127,7 @@ vec3 scene(vec2 p){vec2 q=p*(1.+.035*dot(p,p));vec3 c=vec3(.004,.022,.012);c+=la
  float tx=floor((mod(T*.17,4.6)-1.6)*n);vec2 t=vec2(tx-g.x,g.y-floor((ty+.018)*n));if(t.x>0.&&t.x<150.&&t.y>=0.&&t.y<12.){float car=mod(t.x,38.);if(car>1.5){c=t.y<2.?vec3(.09,.07,.16):t.y>10.5?vec3(.93,.90,.86):t.y<4.?vec3(.89,.34,.38):vec3(.82,.80,.84);if(t.y>4.5&&t.y<9.5&&mod(car,7.)>1.8)c=vec3(1.,.86,.50);}}
  return c;}` },
 
-  meadow: { name: 'Clear Meadow', note: 'Bright hills, fat clouds and floating bubbles. The clock is glossy, like the icons of 2007.', at: [0, .13], glow: .02,
+  meadow: { name: 'Clear Meadow', note: 'Bright hills, fat clouds and floating bubbles. The clock is glossy, like the icons of 2007.', at: [0, .13], glow: .02, soft: 1,
     text: d => [say2('Nunito', .32, .15, { w: 900, ls: -.02, t: tm(d) }), say2('Nunito', .042, -.04, { w: 800, g: 1, t: dt(d) })],
     fs: `float cd(vec2 p){float v=0.,a=.5;for(int i=0;i<5;i++){v+=a*ns(p);p=mat2(1.6,1.2,-1.2,1.6)*p+T*.02;a*=.52;}return v;}
 vec3 sky(vec2 p){vec3 c=mix(vec3(.72,.94,1.),vec3(.06,.46,.88),S(-.18,.55,p.y));vec2 q=vec2(p.x*1.25+T*.010,p.y*2.1);q*=1.7;float d=cd(q+3.)-S(.05,.50,p.y)*.03;float s=cd(q+3.+vec2(.10,.20));float m=S(.50,.63,d);c=mix(c,mix(vec3(.66,.82,.95),vec3(1.),S(.10,-.12,s-d)+S(.60,.5,d)*.5),m*.96);c+=vec3(1.,.97,.8)*.32*exp(-length(p-vec2(.62,.38))*4.);return c;}
@@ -134,16 +136,16 @@ vec3 scene(vec2 p){vec3 c=sky(p);vec3 k=ck(p);vec3 kk=ck(p+vec2(-.004,.010));c=m
  for(int i=0;i<9;i++){float l=float(i);float r=.018+.040*h1(l+2.);float y=fract(h1(l*3.)+T*(.012+.012*h1(l)))*1.4-.7;vec2 q=vec2((h1(l*7.+1.)-.5)*1.9+.05*sin(T*.4+l*2.),y);vec2 d=(p-q)/r;float e=length(d);if(e<1.){float rim=pow(e,5.);vec3 ir=.5+.5*cos(6.28*(e*1.2+d.y*.35+l*.2+vec3(0,.33,.67)));c=mix(c,c*.93+ir*.35,rim*.75);c+=rim*.20+.75*S(.26,.06,length(d-vec2(-.42,.46)))+.28*S(.16,.0,length(d-vec2(.45,-.5)));c+=.05;}}
  return c;}` },
 
-  clouds: { name: 'Cotton Sky', note: 'Pastel cloud banks at golden hour. The time is written by a skywriter.', at: [0, .14], glow: .018,
+  clouds: { name: 'Cotton Sky', note: 'Pastel cloud banks at golden hour. The time is written by a skywriter.', at: [0, .14], glow: .018, soft: 1,
     text: d => [say2('Nunito', .34, .16, { w: 900, t: tm(d) }), say2('Nunito', .040, .375, { w: 800, g: 1, ls: .04, t: dt(d) })],
     fs: `float pf(float x,float s,float f){float y=0.;for(int k=0;k<3;k++){float q=x*f+s;float i=floor(q);for(int j=-1;j<2;j++){float n=i+float(j);float r=.42+.32*h1(n+s);float d=(q-n-.5-(h1(n*1.7+s)-.5)*.5)/r;y=max(y,(d*d<1.?sqrt(1.-d*d):0.)*r/f*(.9+.25*sin(T*.12+n)));}f*=1.9;s+=5.;}return y;}
 vec3 scene(vec2 p){vec3 c=mix(vec3(1.,.84,.72),vec3(.98,.63,.74),S(-.15,.14,p.y));c=mix(c,vec3(.55,.56,.92),S(.05,.52,p.y));vec2 s=p-vec2(-.62,.03);c+=vec3(1.,.72,.45)*.45*exp(-length(s)*3.);c=mix(c,vec3(1.,.97,.86),S(.088,.084,length(s)));
  float wi=fbm(vec2(p.x*1.6+T*.012,p.y*7.));c=mix(c,vec3(1.,.90,.92),S(.52,.80,wi)*.45*S(-.05,.25,p.y));
  vec2 w=vec2(fbm(p*13.+T*.05),fbm(p*13.+9.-T*.04))-.47;vec3 k=ck(p+w*.030);float pu=fbm(p*20.+vec2(-T*.03,3.));float m=S(.24,.62,k.b*.62+k.r*.46+(pu-.5)*.62);float sh=ck(p+w*.030+vec2(-.007,.013)).b;vec3 cc=mix(vec3(.95,.76,.88),vec3(1.,.99,.98),S(1.,.3,sh)*.7+pu*.75);c=mix(c,cc,m*.97);c=mix(c,vec3(1.),ck(p).g*.95);
- for(int i=0;i<5;i++){float l=float(i);float x=p.x+T*(.004+.004*l)+l*3.3;float h=-.13-l*.092+pf(x,l*13.,1.9+l*.35)*.42;float d=h-p.y;float mm=S(-px()*1.5,px()*1.5,d);vec3 a=mix(vec3(1.,.80,.78),vec3(.70,.55,.86),l/4.),b=mix(vec3(1.,.93,.88),vec3(.96,.72,.84),l/4.);float rim=S(.075,.0,d);vec3 z=mix(a,b,rim*.75+.30*ns(vec2(x*5.,p.y*9.)));z+=vec3(1.,.75,.5)*.22*S(.014,.0,d);c=mix(c,z,mm);}
+ for(int i=0;i<5;i++){float l=float(i);if(p.y>.062-l*.092+px()*2.)continue;float x=p.x+T*(.004+.004*l)+l*3.3;float h=-.13-l*.092+pf(x,l*13.,1.9+l*.35)*.42;float d=h-p.y;float mm=S(-px()*1.5,px()*1.5,d);vec3 a=mix(vec3(1.,.80,.78),vec3(.70,.55,.86),l/4.),b=mix(vec3(1.,.93,.88),vec3(.96,.72,.84),l/4.);float rim=S(.075,.0,d);vec3 z=mix(a,b,rim*.75+.30*ns(vec2(x*5.,p.y*9.)));z+=vec3(1.,.75,.5)*.22*S(.014,.0,d);c=mix(c,z,mm);}
  return c;}` },
 
-  ink: { name: 'Ink in Water', note: 'Black ink unfolding on paper. The time is told in words.', at: [0, .02], glow: .006,
+  ink: { name: 'Ink in Water', note: 'Black ink unfolding on paper. The time is told in words.', at: [0, .02], glow: .006, soft: 1,
     text: d => { const [a, b] = words(d); return [say2('Cormorant', .17, .135, { w: 500, t: a }), say2('Cormorant', .25, -.055, { w: 500, t: b }), say2('Cormorant', .046, -.235, { w: 600, g: 1, t: dt(d) })]; },
     fs: `vec3 scene(vec2 p){float pa=fbm(p*vec2(180.,190.));vec3 c=vec3(.945,.925,.885)*(.965+.05*pa);c-=.05*dot(p,p);float t=T*.022;vec2 q=p*1.45;vec2 a=vec2(fbm(q+vec2(0,t)),fbm(q+vec2(5.2,1.3-t)));vec2 b=vec2(fbm(q+3.2*a+vec2(1.7,9.2)+t*1.4),fbm(q+3.2*a+vec2(8.3,2.8)-t*1.1));float f=fbm(q+3.4*b);
  float away=S(.16,.62,length((p-vec2(0,-.0))*vec2(.62,1.)));float side=S(-.25,.75,dot(p,normalize(vec2(1.,-.75)))+.10)*.85+S(.42,.95,-p.x+p.y*.6);float I=S(.40,.74,f*.72+b.x*.38)*clamp(side*1.25,0.,1.)*mix(.25,1.,away);float ed=S(.03,.16,I)*S(.42,.16,I);vec3 ink=mix(vec3(.20,.27,.36),vec3(.03,.035,.055),S(.25,.85,I));c=mix(c,c*mix(vec3(1),ink,.96),S(.0,.62,I));c-=ed*.055;c=mix(c,vec3(.80,.62,.32),S(.010,.002,abs(b.y-.52))*S(.45,.75,I)*(.45+.55*pa));
@@ -168,11 +170,11 @@ vec3 scene(vec2 p){float n=4.;vec2 q=p*n+vec2(0,.5);vec2 i=floor(q),f=fract(q)-.
  float ln=.5-max(abs(f.x),abs(f.y));c=mix(c,vec3(0),S(.022+e,.022,ln));if(C>.5){vec2 m=abs(w-vec2(0,-.047));float bx=max(m.x-.5,m.y-.172);if(bx>0.)c=mix(c,vec3(0),S(.012,.010,bx));}
  vec3 k=ck(p);return mix(c,vec3(0),max(k.r,k.g));}` },
 
-  stars: { name: 'Starfield 95', note: 'The old screensaver, remembered fondly, with a tumbling 3D clock.', at: [0, .02], glow: .004,
+  stars: { name: 'Starfield 95', note: 'The old screensaver, remembered fondly, with a tumbling 3D clock.', at: [0, .02], glow: .004, soft: 1,
     text: d => [say2('Rethink', .30, .02, { w: 800, t: tm(d) })],
     fs: `vec3 scene(vec2 p){vec3 c=vec3(.0,.012,.03);for(int L=0;L<9;L++){float l=float(L);float z=fract(l/9.-T*.055);float s=.12+z*2.6;vec2 q=p*s*9.*rot(l*1.3)+l*17.;vec2 i=floor(q),r=h22(i);vec2 f=fract(q)-.2-r*.6;float pw=max(S(.055*(1.7-z),.0,length(f)),0.);c+=vec3(.86,.95,1.)*pw*step(.62,r.x)*S(1.,.75,z)*S(.0,.10,z)*(1.25-z);}
  float yw=.52*sin(T*.45),pt=.26*sin(T*.33+1.);vec2 o=vec2(.045*sin(T*.21),.03*sin(T*.27+2.));float hit=0.;vec3 col=vec3(0);
- for(int i=0;i<22;i++){float d=float(i)/21.;float z=(d-.5)*.075;vec2 q=p-A-o;float per=1.+(q.x*sin(yw)*.55+q.y*sin(pt)*.5);q*=per;q.x=(q.x-z*sin(yw)*1.25)/cos(yw);q.y=(q.y-z*sin(pt)*1.25)/cos(pt);float k=ck(q+A).r;float m=S(.4,.6,k)*(1.-hit);if(m>0.){vec3 sd=mix(vec3(.0,.62,.62),vec3(.0,.18,.24),d);if(i==0){float u=q.y/Z/.13;sd=mix(vec3(.0,.70,.70),vec3(.80,1.,.93),S(-1.,1.1,u+.9*sin(q.x*3.+T*.8)*.35));sd+=.35*S(.10,.0,abs(q.x*.8+q.y-.55*sin(T*.4)));}col+=sd*m;hit+=m;}}
+ vec2 near=abs(p-A)/Z;if(near.x<.75&&near.y<.40)for(int i=0;i<22;i++){if(hit>.999)break;float d=float(i)/21.;float z=(d-.5)*.075;vec2 q=p-A-o;float per=1.+(q.x*sin(yw)*.55+q.y*sin(pt)*.5);q*=per;q.x=(q.x-z*sin(yw)*1.25)/cos(yw);q.y=(q.y-z*sin(pt)*1.25)/cos(pt);float k=ck(q+A).r;float m=S(.4,.6,k)*(1.-hit);if(m>0.){vec3 sd=mix(vec3(.0,.62,.62),vec3(.0,.18,.24),d);if(i==0){float u=q.y/Z/.13;sd=mix(vec3(.0,.70,.70),vec3(.80,1.,.93),S(-1.,1.1,u+.9*sin(q.x*3.+T*.8)*.35));sd+=.35*S(.10,.0,abs(q.x*.8+q.y-.55*sin(T*.4)));}col+=sd*m;hit+=m;}}
  return mix(c,col/max(hit,.001),clamp(hit,0.,1.));}` },
 
   gears: { name: 'Clockwork', note: 'A working movement on drafting paper. The gears turn and the hands keep real time.', at: [0, 0], glow: .006,
@@ -208,7 +210,7 @@ const LIVE = (() => {
   // One canvas showing one scene at a time.
   L.Player = class {
     constructor(canvas, { cap = 1920, fps = 30 } = {}) {
-      Object.assign(this, { canvas, cap, fps, q: 1, prog: {}, clock: true, size: 1, at: 40, face: document.createElement('canvas') });
+      Object.assign(this, { canvas, cap, fps, low: 0, slow: 0, good: 0, wait: 60000, prog: {}, clock: true, size: 1, at: 40, face: document.createElement('canvas') });
       this.fc = this.face.getContext('2d', { willReadFrequently: false }); this.boot();
       canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); this.gl = null; }); canvas.addEventListener('webglcontextrestored', () => { this.prog = {}; this.boot(); });
     }
@@ -225,20 +227,26 @@ const LIVE = (() => {
     get ok() { return !!this.gl && !this.gl.isContextLost(); }
     draw(k = this.scene, now = new Date()) {
       if (!this.ok || !k) return; const g = this.gl, c = this.canvas, s = SCENES[k], { p, u } = this.program(k);
-      const w = c.clientWidth || c.width, h = c.clientHeight || c.height, z = Math.min(this.fixed ? 1 : devicePixelRatio, this.cap / Math.max(w, h)) * this.q, W = Math.max(2, Math.round(this.fixed ? c.width : w * z)), H = Math.max(2, Math.round(this.fixed ? c.height : h * z));
+      const w = c.clientWidth || c.width, h = c.clientHeight || c.height, z = Math.min(this.fixed ? 1 : devicePixelRatio, (s.soft ? Math.min(this.cap, SOFT) : this.cap) / Math.max(w, h)) * .8 ** this.low, W = Math.max(2, Math.round(this.fixed ? c.width : w * z)), H = Math.max(2, Math.round(this.fixed ? c.height : h * z));
       if (c.width != W || c.height != H) { c.width = W; c.height = H; }
       const key = [k, W, H, L.h24, now.getHours(), now.getMinutes(), now.getDate(), this.fonts].join(); if (key != this.drawn) { this.drawn = key; const f = this.face; f.width = W; f.height = H; face(this.fc, s, now); g.texImage2D(g.TEXTURE_2D, 0, g.RGBA, g.RGBA, g.UNSIGNED_BYTE, f); }
       const sec = now.getSeconds(), min = now.getMinutes() + sec / 60; g.viewport(0, 0, W, H); g.useProgram(p); g.uniform2f(u.R, W, H); g.uniform2f(u.A, ...s.at); g.uniform1f(u.T, this.at); g.uniform1f(u.C, this.clock ? 1 : 0); g.uniform1f(u.Z, this.size); g.uniform3f(u.D, (now.getHours() % 12 + min / 60) / 12, min / 60, sec / 60); g.drawArrays(g.TRIANGLES, 0, 3);
     }
     show(k) { if (k != this.scene) { this.scene = k; this.at = 40; if (this.playing) this.draw(); } }
+    // If this PC can't keep up, draw fewer pixels. Once it has kept up for a while, try one step back up,
+    // and wait twice as long before the next try if that turned out to be too much.
+    keep(d, want) {
+      if (d > want * 1.6 && d < 1000) this.slow++; else { this.slow = Math.max(0, this.slow - .5); if (!this.slow) this.good += Math.min(d, 100); }
+      if (this.slow > 25 && this.low < 4) { this.wait = this.tried && this.good < 30000 ? Math.min(this.wait * 2, 960000) : 60000; this.low++; this.slow = this.good = 0; this.tried = false; }
+      else if (this.low && this.good > this.wait) { this.low--; this.good = 0; this.tried = true; }
+    }
     play(on) {
       if (on == !!this.playing) return; cancelAnimationFrame(this.playing); this.playing = 0; if (!on) return;
-      let last = performance.now(), slow = 0; const tick = t => {
+      let last = performance.now(); const tick = t => {
         this.playing = requestAnimationFrame(tick); const d = t - last, want = 1000 / this.fps; if (d < want - 4) return; last = t;
         // After a long pause carry on from where it stopped. Start over now and then, before the numbers get too big for the graphics card.
         this.at += Math.min(d, 100) / 1000; if (this.at > 5400) this.at = 40;
-        // If this PC can't keep up, draw fewer pixels.
-        slow = d > want * 1.6 && d < 1000 ? slow + 1 : Math.max(0, slow - .5); if (slow > 25 && this.q > .45) { this.q *= .8; slow = 0; } this.draw(); };
+        this.keep(d, want); this.draw(); };
       this.playing = requestAnimationFrame(tick);
     }
   };

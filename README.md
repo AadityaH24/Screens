@@ -19,7 +19,7 @@
 | ![Quiet Notch](docs/images/quiet-notch.jpg) **Quiet Notch** | ![Drafting Table](docs/images/drafting-table.jpg) **Drafting Table** |
 | ![Toybox](docs/images/toybox.jpg) **Toybox** | ![Soft Island](docs/images/soft-island.jpg) **Soft Island** |
 
-**Living wallpapers.** 16 moving scenes, each with a clock drawn into it: written in fog, pressed into sand, made of cloud. They stop behind maximized windows and games, and slow down on battery.
+**Living wallpapers.** 16 moving scenes, each with a clock drawn into it: written in fog, pressed into sand, made of cloud. They stop when windows cover the desktop, during games and while you are away, and slow down on battery.
 
 **App shelves.** Games, Work and Recent sit on your desktop in five designs. Games come from Steam and Epic by themselves. Drag a shelf anywhere and it stays there.
 
