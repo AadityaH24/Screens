@@ -10,7 +10,7 @@
 
 ## What it does
 
-**15 presets, one shortcut.** Press Ctrl+Alt+Right for the next look. Mix any of 7 layouts with any of 15 skins, change the colour, size and roundness, and save your own.
+**15 presets, one shortcut.** Press Ctrl+Alt+Right for the next look. Mix any of 7 layouts with any of 15 skins, change the colour, size and roundness, and save your own. The **Custom** tab has a page for each part (bar and dock, skin, wallpaper, clock, shelves and pets) and a preview, so nothing on your desktop changes until you press **Apply**.
 
 | | |
 |---|---|
@@ -35,7 +35,7 @@
 
 1. Download `Screens-0.5-windows.zip` from the [latest release](https://github.com/AadityaH24/Screens/releases/latest) and unzip the whole folder.
 2. Open `screens.exe`. Nothing is installed.
-3. Pick a preset, then turn the **Windows taskbar** switch off when you are happy.
+3. Pick a preset, then turn the **Windows taskbar** switch off under **Settings** when you are happy.
 
 Windows may say the publisher is unknown, because this build is not signed yet. If you downloaded it from this page and want to go ahead, choose **More info**, then **Run anyway**. The release lists a SHA-256 checksum, so you can check your copy first.
 
@@ -59,7 +59,7 @@ Made for 64-bit Windows 11.
 
 **What is missing?** It works on the main screen only and does not show other apps' tray icons.
 
-**How do I remove it?** Turn off **Start with Windows** in the style window, quit, then delete the folder and `%APPDATA%\app.screens.desktop`.
+**How do I remove it?** Turn off **Start with Windows** under **Settings** in the style window, quit, then delete the folder and `%APPDATA%\app.screens.desktop`.
 
 ## Build it yourself
 
